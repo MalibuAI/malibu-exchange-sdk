@@ -1,0 +1,16 @@
+name: Malibu Exchange
+version: 0.0.1
+schema: v1
+models:
+  - name: DeepSeek v4.1 Flash (Malibu free tier)
+    provider: openai
+    model: deepseek-v4.1-flash-1214
+    apiBase: https://exchange.malibu.tech/v1
+    apiKey: <YOUR_MALIBU_API_KEY>
+    roles:
+      - chat
+      - edit
+      - apply
+    requestOptions:
+      headers:
+        X-CE-Free-Only: "true"

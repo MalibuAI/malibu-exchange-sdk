@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "malibu": {
+      "name": "Malibu Exchange",
+      "env": ["MALIBU_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://exchange.malibu.tech/v1"
+      },
+      "headers": {
+        "X-CE-Free-Only": "true"
+      },
+      "models": {
+        "deepseek-v4.1-flash-1214": {
+          "name": "DeepSeek v4.1 Flash (free tier)"
+        }
+      }
+    }
+  }
+}

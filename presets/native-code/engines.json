@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "engines": [
+    {
+      "id": "malibu-exchange",
+      "name": "Malibu Exchange",
+      "type": "openai",
+      "base_url": "https://exchange.malibu.tech/v1",
+      "model": "deepseek-v4.1-flash-1214",
+      "api_key": "vault:malibu-exchange"
+    }
+  ]
+}

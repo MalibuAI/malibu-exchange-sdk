@@ -10,6 +10,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `spec/receipt-verification.md` — Detached Ed25519 signature and canonical JSON verification rules.
 - `vectors/receipt-v1.json` — Public golden vectors covering bids (`ce-bid/v1`), receipts (`ce-receipt-core/v1`, `ce-receipt-buyer/v1`, `ce-receipt-provider/v1`), and adjustments (`ce-receipt-adjustment/v1`).
 - `vectors/verify_vectors.mjs` — Zero-dependency Node.js reference verifier for the golden vectors.
+- `presets/` — Ready-to-use coding-agent setup guides and config files (Native Code, Claude Code, Codex, OpenCode, Cline, Roo Code, Goose, Aider, Continue, Qwen Code, Cursor). See [`presets/README.md`](presets/README.md).
 
 ## Quickstart
 

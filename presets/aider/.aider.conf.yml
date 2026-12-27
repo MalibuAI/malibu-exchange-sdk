@@ -1,0 +1,4 @@
+# Put the key in the environment (or a local .env), never in this file:
+#   export OPENAI_API_KEY=<YOUR_MALIBU_API_KEY>
+model: openai/deepseek-v4.1-flash-1214
+openai-api-base: https://exchange.malibu.tech/v1

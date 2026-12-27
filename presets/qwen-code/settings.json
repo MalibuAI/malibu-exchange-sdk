@@ -1,0 +1,25 @@
+{
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek v4.1 Flash (Malibu free tier)",
+        "envKey": "MALIBU_API_KEY",
+        "baseUrl": "https://exchange.malibu.tech/v1",
+        "generationConfig": {
+          "customHeaders": {
+            "X-CE-Free-Only": "true"
+          }
+        }
+      }
+    ]
+  },
+  "security": {
+    "auth": {
+      "selectedType": "openai"
+    }
+  },
+  "model": {
+    "name": "deepseek-v4.1-flash-1214"
+  }
+}

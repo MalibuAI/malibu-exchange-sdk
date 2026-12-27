@@ -1,0 +1,11 @@
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://exchange.malibu.tech",
+    "ANTHROPIC_AUTH_TOKEN": "<YOUR_MALIBU_API_KEY>",
+    "ANTHROPIC_MODEL": "deepseek-v4.1-flash-1214",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4.1-flash-1214",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4.1-flash-1214",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4.1-flash-1214",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-CE-Free-Only: true"
+  }
+}

@@ -1,0 +1,10 @@
+# ~/.codex/config.toml (user-level; project .codex/config.toml ignores
+# model_provider / model_providers).
+model = "deepseek-v4.1-flash-1214"
+model_provider = "malibu"
+
+[model_providers.malibu]
+name = "Malibu Exchange (LiteLLM Responses bridge)"
+base_url = "http://127.0.0.1:4000/v1"
+env_key = "LITELLM_MASTER_KEY"
+wire_api = "responses"

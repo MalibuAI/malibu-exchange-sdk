@@ -1,0 +1,18 @@
+{
+  "name": "malibu_exchange",
+  "engine": "openai",
+  "display_name": "Malibu Exchange",
+  "description": "Malibu Exchange OpenAI-compatible endpoint",
+  "api_key_env": "MALIBU_API_KEY",
+  "base_url": "https://exchange.malibu.tech/v1/chat/completions",
+  "models": [
+    {
+      "name": "deepseek-v4.1-flash-1214"
+    }
+  ],
+  "headers": {
+    "X-CE-Free-Only": "true"
+  },
+  "supports_streaming": true,
+  "requires_auth": true
+}
