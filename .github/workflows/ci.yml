@@ -82,3 +82,19 @@ jobs:
           walk(doc)
           print(f"OPENAPI_OK version={doc['openapi']} paths={len(doc['paths'])} schemas={len(doc.get('components', {}).get('schemas', {}))} refs={count}")
           PY
+
+  rust:
+    name: Rust SDK (malibu-exchange-rs)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/malibu-exchange-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked
+      - run: cargo test --locked --all-features

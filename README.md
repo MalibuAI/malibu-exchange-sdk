@@ -10,6 +10,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `spec/receipt-verification.md` — Detached Ed25519 signature and canonical JSON verification rules.
 - `vectors/receipt-v1.json` — Public golden vectors covering bids (`ce-bid/v1`), receipts (`ce-receipt-core/v1`, `ce-receipt-buyer/v1`, `ce-receipt-provider/v1`), and adjustments (`ce-receipt-adjustment/v1`).
 - `vectors/verify_vectors.mjs` — Zero-dependency Node.js reference verifier for the golden vectors.
+- `crates/malibu-exchange-rs` — Rust crate: offline Ed25519 receipt & bid verifier (default features, no `reqwest`), optional async HTTP client (`client` feature), and the `malibu-verify-receipt` CLI. See [`crates/malibu-exchange-rs/README.md`](crates/malibu-exchange-rs/README.md).
 
 ## Quickstart
 
@@ -32,6 +33,14 @@ curl -sS https://exchange.malibu.tech/v1/exchange/markets | jq .
 ```
 
 You can test coding agents against the capped daily free tier on `deepseek-v4.1-flash-1214` by signing in at `https://exchange.malibu.tech` and sending `X-CE-Free-Only: true`.
+
+## Rust SDK
+
+```bash
+cd crates/malibu-exchange-rs
+cargo test                 # offline verifier, CLI and golden vectors
+cargo test --all-features  # adds the optional HTTP client (mock server tests)
+```
 
 ## Contributing
 

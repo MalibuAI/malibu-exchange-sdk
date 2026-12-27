@@ -1,0 +1,36 @@
+[package]
+name = "malibu-exchange-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Rust client and offline Ed25519 receipt verifier for Malibu Exchange"
+license = "MIT"
+repository = "https://github.com/MalibuAI/malibu-exchange-sdk"
+readme = "README.md"
+keywords = ["malibu", "exchange", "receipts", "ed25519", "llm"]
+categories = ["authentication", "api-bindings", "command-line-utilities"]
+
+[lib]
+name = "malibu_exchange_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "malibu-verify-receipt"
+path = "src/bin/malibu-verify-receipt.rs"
+
+[features]
+default = []
+# Optional async HTTP client (public keys, markets, chat completions, messages).
+# The offline verifier never depends on reqwest.
+client = ["dep:reqwest"]
+
+[dependencies]
+ed25519-dalek = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
