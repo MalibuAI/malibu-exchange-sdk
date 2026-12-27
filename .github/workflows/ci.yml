@@ -19,6 +19,19 @@ jobs:
           node-version: "22"
       - run: node vectors/verify_vectors.mjs
 
+  probe:
+    name: malibu-probe CLI (tools/malibu-probe)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/malibu-probe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test test/*.test.mjs
+
   openapi:
     name: Lint OpenAPI 3.1 Spec
     runs-on: ubuntu-latest
