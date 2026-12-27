@@ -12,6 +12,8 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `vectors/verify_vectors.mjs` — Zero-dependency Node.js reference verifier for the golden vectors.
 - `crates/malibu-exchange-rs` — Rust crate: offline Ed25519 receipt & bid verifier (default features, no `reqwest`), optional async HTTP client (`client` feature), and the `malibu-verify-receipt` CLI. See [`crates/malibu-exchange-rs/README.md`](crates/malibu-exchange-rs/README.md).
 - `presets/` — Ready-to-use coding-agent setup guides and config files (Native Code, Claude Code, Codex, OpenCode, Cline, Roo Code, Goose, Aider, Continue, Qwen Code, Cursor). See [`presets/README.md`](presets/README.md).
+- `packages/ts` — TypeScript SDK: offline Ed25519 receipt/bid verifier and typed HTTP client (zero heavy runtime dependencies, Node.js 20+). See [`packages/ts/README.md`](packages/ts/README.md).
+- `packages/python` — Python SDK: typed models, offline Ed25519 receipt/bid verifier and stdlib HTTP client (`cryptography` only). See [`packages/python/README.md`](packages/python/README.md).
 
 ## Quickstart
 
@@ -35,12 +37,19 @@ curl -sS https://exchange.malibu.tech/v1/exchange/markets | jq .
 
 You can test coding agents against the capped daily free tier on `deepseek-v4.1-flash-1214` by signing in at `https://exchange.malibu.tech` and sending `X-CE-Free-Only: true`.
 
-## Rust SDK
+ ## Rust SDK
 
 ```bash
 cd crates/malibu-exchange-rs
 cargo test                 # offline verifier, CLI and golden vectors
 cargo test --all-features  # adds the optional HTTP client (mock server tests)
+```
+
+## TypeScript and Python SDKs
+
+```bash
+cd packages/ts && npm ci && npm test
+cd packages/python && python -m pip install cryptography && PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 ## Contributing
