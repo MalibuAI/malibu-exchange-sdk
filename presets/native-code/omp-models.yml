@@ -1,0 +1,19 @@
+# ~/.omp/agent/models.yml (Windows: %USERPROFILE%\.omp\agent\models.yml)
+# Export MALIBU_EXCHANGE_API_KEY=<YOUR_MALIBU_API_KEY> before starting Native Code.
+providers:
+  malibu-exchange:
+    baseUrl: https://exchange.malibu.tech/v1
+    # Environment variable name holding the Malibu key (folded YAML scalar).
+    apiKey: >-
+      MALIBU_EXCHANGE_API_KEY
+    api: openai-completions
+    headers:
+      X-CE-Free-Only: "true"
+      # X-CE-Pin-Offer: "<offer_id>"   # only to pin a paid provider offer
+    models:
+      - id: deepseek-v4.1-flash-1214
+        name: DeepSeek V4.1 Flash 1214 (Malibu Exchange)
+        reasoning: true
+        input: [text, image]
+        contextWindow: 1048576
+        maxTokens: 131072

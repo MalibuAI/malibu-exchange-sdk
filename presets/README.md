@@ -22,6 +22,7 @@ preset names).
 | API keys | Sign in at <https://exchange.malibu.tech> to create a buyer API key |
 | Live models | `curl -sS https://exchange.malibu.tech/v1/models` |
 | Live offers | `curl -sS https://exchange.malibu.tech/v1/exchange/offers` |
+| Live promotions (free quota) | `curl -sS https://exchange.malibu.tech/v1/exchange/promotions` |
 
 `/v1/models` and `/v1/exchange/markets` are public; inference endpoints require
 a key (401 without one while x402 is off). The exchange does **not** serve the
@@ -42,6 +43,9 @@ X-CE-Free-Only: true
 - Equivalent body field: `"exchange": {"session": {"free_only": true}}`
   (OpenAI `/v1/chat/completions` and Anthropic `/v1/messages`).
 - Exhausted quota or rate limiting returns `429`.
+- Quota is dynamic; do not hardcode remaining requests. Read the current promo
+  and remaining counts from `GET /v1/exchange/promotions`, and `has_free` from
+  `GET /v1/exchange/markets`.
 - Currently `deepseek-v4.1-flash-1214` is the only model with `has_free: true`
   in `/v1/exchange/markets`; check that endpoint for the live picture.
 
@@ -101,6 +105,7 @@ Successful inference responses include `X-CE-Job-Id`,
 | Client | Protocol used | `X-CE-*` headers? | Preset |
 | --- | --- | --- | --- |
 | Native Code (custom engine) | OpenAI Chat Completions | No field in `engines.json` (chat-only engine) | [native-code/](native-code/README.md) |
+| Native Code (`omp` provider) | OpenAI Chat Completions (`omp` also supports Anthropic Messages) | Yes — `headers` in `~/.omp/agent/models.yml` | [native-code/](native-code/README.md) |
 | Native Code (Claude Code / OpenCode provider) | Underlying CLI config | Yes, via the CLI config | [claude-code/](claude-code/README.md), [opencode/](opencode/README.md) |
 | Claude Code | Anthropic Messages | Yes — `ANTHROPIC_CUSTOM_HEADERS` (v2.1.227+) | [claude-code/](claude-code/README.md) |
 | Codex CLI | Responses API via local bridge | At the bridge (`litellm_params.extra_headers`) | [codex/](codex/README.md) |
@@ -120,7 +125,7 @@ forced from those clients.
 
 ## Presets
 
-- [native-code/](native-code/README.md) — Native Code custom engine (`engines.json`)
+- [native-code/](native-code/README.md) — Native Code via `omp` (`models.yml`, recommended), Claude Code/OpenCode CLI, or custom engine (`engines.json`)
 - [claude-code/](claude-code/README.md) — Claude Code (`settings.json`)
 - [codex/](codex/README.md) — Codex CLI via a local LiteLLM Responses→Chat bridge
 - [opencode/](opencode/README.md) — OpenCode (`opencode.json`)
