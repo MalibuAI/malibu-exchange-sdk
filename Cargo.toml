@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/malibu-exchange-rs"]
+resolver = "2"
