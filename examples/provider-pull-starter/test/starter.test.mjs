@@ -447,7 +447,7 @@ test("priceOnce signs floor-safe pull bids and updates revisions atomically", as
   const verified = verifySignedBid(key, offers[0], issuedAt);
   assert.equal(verified.bid.publisher_mode, "pull");
   assert.equal(verified.bid.provider_id, PROVIDER_ID);
-  assert.equal(verified.bid.revision, 1);
+  assert.equal(verified.bid.revision, issuedAt * 1000);
   assert.equal(verified.bid.issued_at_ms, issuedAt);
   assert.equal(verified.bid.valid_for_ms, 300000);
   assert.equal(verified.bid.session_nonce, state.sessionNonce);
@@ -471,7 +471,7 @@ test("priceOnce signs floor-safe pull bids and updates revisions atomically", as
   });
   const offers2 = parseManifest(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
   const verified2 = verifySignedBid(key, offers2[0], issuedAt2);
-  assert.equal(verified2.bid.revision, 2);
+  assert.equal(verified2.bid.revision, issuedAt2 * 1000);
   assert.equal(verified2.bid.issued_at_ms, issuedAt2);
   assert.equal(verified2.bid.session_nonce, state.sessionNonce);
 
@@ -504,7 +504,13 @@ test("priceOnce signs floor-safe pull bids and updates revisions atomically", as
   assert.equal(lowered.offers[0].notes.length, 1);
   const offers3 = parseManifest(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
   const verified3 = verifySignedBid(key, offers3[0], issuedAt3);
-  assert.equal(verified3.bid.revision, 3);
+  assert.equal(verified3.bid.revision, issuedAt3 * 1000);
+
+  // A restarted process (fresh state) still publishes a higher revision.
+  const issuedAt4 = issuedAt3 + 1000;
+  await priceOnce({ config, signingKeyPath: keyPath, manifestPath, state: createPricingState(), now: () => issuedAt4 });
+  const offers4 = parseManifest(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
+  assert.ok(offers4[0].revision > verified3.bid.revision);
   assert.ok(verified3.bid.pricing.input_micro_usd_per_mtok >= config.offers[0].floors.min_input);
   assert.ok(verified3.bid.pricing.cache_read_micro_usd_per_mtok >= config.offers[0].floors.min_cache_read);
   assert.ok(verified3.bid.pricing.output_micro_usd_per_mtok >= config.offers[0].floors.min_output);
@@ -538,7 +544,7 @@ test("price --once CLI resolves relative config paths and writes a verifiable ma
   const result = await main(["price", "--config", configPath, "--once"]);
   assert.equal(result.exitCode, 0, result.stderr);
   assert.match(result.stdout, /Wrote .*offers\.json/);
-  assert.match(result.stdout, /myorg:model-a-spot revision=1/);
+  assert.match(result.stdout, /myorg:model-a-spot revision=\d+/);
 
   const manifestPath = path.join(dir, "data", "offers.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));

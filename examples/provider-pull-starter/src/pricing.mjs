@@ -197,7 +197,13 @@ export async function priceOnce(input) {
       undercutBps: config.pricing_loop.undercut_bps,
     });
 
-    const revision = (sessionState.revisionByOffer.get(offer.offer_id) ?? 0) + 1;
+    // The exchange keeps a per-offer (seq_epoch, revision) high-water mark and rejects a
+    // lower revision for the same seq_epoch, so derive revision from the clock in
+    // microseconds: it keeps increasing across process restarts.
+    const revision = Math.max(
+      (sessionState.revisionByOffer.get(offer.offer_id) ?? 0) + 1,
+      issuedAtMs * 1000,
+    );
     sessionState.revisionByOffer.set(offer.offer_id, revision);
 
     const unsigned = {

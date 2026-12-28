@@ -129,7 +129,7 @@ Each iteration (`poll_interval_ms`, default 30s):
    `cache_write_short` and `cache_write_long` mirror the `input` quote.
 
 4. **Cost floors are inviolable**: `input >= floors.min_input`, `cache_read >= floors.min_cache_read`, `output >= floors.min_output`. If the floor makes it impossible to meet a demand ceiling, the quote stays at the floor and a `note` is emitted (`cost floor prevents meeting demand ceiling ...`).
-5. The quote is signed as a `ce-bid/v1` with `publisher_mode: "pull"`, a per-process random `session_nonce`, `seq_epoch` from config, monotonic `revision` per offer, `issued_at_ms = now`, `valid_for_ms` from config (5s–3600s) and the configured offer metadata.
+5. The quote is signed as a `ce-bid/v1` with `publisher_mode: "pull"`, a per-process random `session_nonce`, `seq_epoch` from config, a per-offer `revision` taken from the clock in microseconds (so it keeps increasing across restarts; the exchange rejects a lower revision for the same `seq_epoch`; keep the host clock NTP-synced and no more than 60 s ahead), `issued_at_ms = now`, `valid_for_ms` from config (5s–3600s) and the configured offer metadata.
 6. Every signed bid is self-verified, then `{ "seq_epoch": <provider.seq_epoch>, "bids": [...] }` is written atomically (temp file + rename) to `provider.manifest_path`.
 
 The loop does not need API keys: standing-demand, offers, keys and vectors are public.
@@ -145,7 +145,7 @@ The template contains **placeholder values only** — no real keys, no real endp
 | | `kid` | Key id you registered for `pubkey_b64`. |
 | | `signing_key_path` | Path to the Ed25519 PEM private key (relative to `config.json` or absolute). |
 | | `manifest_path` | Where the pricing loop writes `offers.json` (relative to `config.json` or absolute). |
-| | `seq_epoch` | Monotonic session epoch (default `1`). |
+| | `seq_epoch` | Session epoch, `>= 1` (default `1`). Raise it by exactly 1 when you need to reset revisions. |
 | `exchange` | `base_url` | Exchange API root; replace the placeholder with the real exchange URL. |
 | `server` | `host`, `port` | Listen address of `serve`. |
 | | `tls.cert_path`, `tls.key_path` | PEM certificate + key for HTTPS (required unless `allow_insecure_http: true`). |

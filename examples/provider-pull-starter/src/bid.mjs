@@ -17,7 +17,8 @@ function fail(code, message) {
 }
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const OFFER_ID_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]:[a-z0-9][a-z0-9._-]{0,62}$/;
 const SUPPLY_CLASSES = new Set(["promo", "spot", "fallback"]);
 const PUBLISHER_MODES = new Set(["push", "pull", "hosted"]);
 const DATA_COLLECTIONS = new Set(["allow", "deny"]);
@@ -117,9 +118,11 @@ export function validateUnsignedBid(unsigned) {
 
   const providerId = checkString(unsigned, "provider_id", "bid");
   if (!UUID_RE.test(providerId)) {
-    fail("invalid_bid", "bid.provider_id must be a UUID");
+    fail("invalid_bid", "bid.provider_id must be a lowercase UUID");
   }
-  checkString(unsigned, "offer_id", "bid");
+  if (!OFFER_ID_RE.test(checkString(unsigned, "offer_id", "bid"))) {
+    fail("invalid_bid", "bid.offer_id must be <slug>:<name> in lowercase (slug 3-32 chars of a-z, 0-9, -)");
+  }
   checkString(unsigned, "model_id", "bid");
   checkString(unsigned, "served_model", "bid");
   checkString(unsigned, "metering_profile_id", "bid");
