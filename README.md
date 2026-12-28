@@ -14,7 +14,10 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `presets/` — Ready-to-use coding-agent setup guides and config files (Native Code, Claude Code, Codex, OpenCode, Cline, Roo Code, Goose, Aider, Continue, Qwen Code, Cursor). See [`presets/README.md`](presets/README.md).
 - `packages/ts` — TypeScript SDK: offline Ed25519 receipt/bid verifier and typed HTTP client (zero heavy runtime dependencies, Node.js 20+). See [`packages/ts/README.md`](packages/ts/README.md).
 - `packages/python` — Python SDK: typed models, offline Ed25519 receipt/bid verifier and stdlib HTTP client (`cryptography` only). See [`packages/python/README.md`](packages/python/README.md).
+- `packages/go` — Go module: offline Ed25519 receipt/bid verifier and stdlib `net/http` client (keys, markets, `/v1/chat/completions`, `/v1/messages`). See [`packages/go/README.md`](packages/go/README.md).
 - `tools/malibu-probe` — Zero-dependency Node.js 20+ CLI to test any OpenAI- or Anthropic-compatible provider endpoint locally before listing on Malibu Exchange. See [`tools/malibu-probe/README.md`](tools/malibu-probe/README.md).
+- `mcp/malibu-exchange-mcp` — Read-only MCP server (stdio) exposing live markets, offers, standing demand, verification receipts, and offline Ed25519 receipt verification to coding agents. See [`mcp/malibu-exchange-mcp/README.md`](mcp/malibu-exchange-mcp/README.md).
+- `tools/malibu-bench` — Zero-dependency Node.js 20+ CLI to benchmark live offers side by side: TTFT, decode tok/s, latency, usage, cost, `--max-usd` cap and offline receipt verification (table, Markdown, JSON). See [`tools/malibu-bench/README.md`](tools/malibu-bench/README.md).
 - `examples/provider-pull-starter` — Mode B Pull provider starter kit: minimal HTTPS manifest server for signed `ce-bid/v1` offers, auto-pricing loop with cost floors, offline bid verifier and tests. See [`examples/provider-pull-starter/README.md`](examples/provider-pull-starter/README.md).
 
 ## Quickstart
@@ -47,11 +50,12 @@ cargo test                 # offline verifier, CLI and golden vectors
 cargo test --all-features  # adds the optional HTTP client (mock server tests)
 ```
 
-## TypeScript and Python SDKs
+## TypeScript, Python and Go SDKs
 
 ```bash
 cd packages/ts && npm ci && npm test
 cd packages/python && python -m pip install cryptography && PYTHONPATH=src python -m unittest discover -s tests -v
+cd packages/go && go vet ./... && go test ./...
 ```
 
 ## Provider Compatibility Self-Tester (`malibu-probe`)
@@ -61,6 +65,14 @@ MALIBU_PROBE_API_KEY="$PROVIDER_API_KEY" \
 node tools/malibu-probe/bin/malibu-probe.mjs \
   --base-url https://api.example-provider.com/v1 \
   --model my-model
+```
+
+## Offer Benchmark (`malibu-bench`)
+
+```bash
+MALIBU_API_KEY="<exchange-buyer-key>" \
+node tools/malibu-bench/bin/malibu-bench.mjs \
+  --model deepseek-v4.1-flash-1214 --runs 3 --max-usd 0.05
 ```
 
 ## Mode B Pull Provider Starter Kit

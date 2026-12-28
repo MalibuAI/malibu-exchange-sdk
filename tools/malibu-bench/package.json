@@ -1,0 +1,16 @@
+{
+  "name": "malibu-bench",
+  "version": "0.1.0",
+  "description": "Benchmark live Malibu Exchange offers side by side: TTFT, decode tok/s, latency, usage, cost, and offline receipt verification",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "malibu-bench": "./bin/malibu-bench.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

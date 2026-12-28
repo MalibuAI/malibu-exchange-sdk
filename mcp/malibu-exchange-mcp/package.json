@@ -1,0 +1,27 @@
+{
+  "name": "malibu-exchange-mcp",
+  "version": "0.1.0",
+  "description": "Read-only MCP server for Malibu Exchange live markets, offers, standing demand, verification receipts, and offline receipt verification",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "malibu-exchange-mcp": "./bin/malibu-exchange-mcp.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -32,6 +32,35 @@ jobs:
           node-version: "22"
       - run: node --test test/*.test.mjs
 
+  mcp:
+    name: MCP server (mcp/malibu-exchange-mcp)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp/malibu-exchange-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mcp/malibu-exchange-mcp/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  bench:
+    name: malibu-bench CLI (tools/malibu-bench)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/malibu-bench
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test test/*.test.mjs
+
   starter:
     name: Pull provider starter (examples/provider-pull-starter)
     runs-on: ubuntu-latest
@@ -156,3 +185,18 @@ jobs:
       - run: python -m unittest discover -s tests -v
         env:
           PYTHONPATH: src
+
+  go:
+    name: Go SDK (packages/go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/go/go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test ./...
