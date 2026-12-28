@@ -15,6 +15,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `packages/ts` — TypeScript SDK: offline Ed25519 receipt/bid verifier and typed HTTP client (zero heavy runtime dependencies, Node.js 20+). See [`packages/ts/README.md`](packages/ts/README.md).
 - `packages/python` — Python SDK: typed models, offline Ed25519 receipt/bid verifier and stdlib HTTP client (`cryptography` only). See [`packages/python/README.md`](packages/python/README.md).
 - `tools/malibu-probe` — Zero-dependency Node.js 20+ CLI to test any OpenAI- or Anthropic-compatible provider endpoint locally before listing on Malibu Exchange. See [`tools/malibu-probe/README.md`](tools/malibu-probe/README.md).
+- `examples/provider-pull-starter` — Mode B Pull provider starter kit: minimal HTTPS manifest server for signed `ce-bid/v1` offers, auto-pricing loop with cost floors, offline bid verifier and tests. See [`examples/provider-pull-starter/README.md`](examples/provider-pull-starter/README.md).
 
 ## Quickstart
 
@@ -60,6 +61,15 @@ MALIBU_PROBE_API_KEY="$PROVIDER_API_KEY" \
 node tools/malibu-probe/bin/malibu-probe.mjs \
   --base-url https://api.example-provider.com/v1 \
   --model my-model
+```
+
+## Mode B Pull Provider Starter Kit
+
+```bash
+cd examples/provider-pull-starter
+node bin/provider-pull-starter.mjs generate-key --out ./.secrets/provider-signing-key.pem --kid myorg-pull-1
+node bin/provider-pull-starter.mjs verify-vectors
+node --test test/*.test.mjs
 ```
 
 ## Contributing

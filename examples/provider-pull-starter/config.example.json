@@ -1,0 +1,74 @@
+{
+  "provider": {
+    "provider_id": "<provider-uuid-from-registration>",
+    "slug": "<your-provider-slug>",
+    "kid": "<your-signing-key-id>",
+    "signing_key_path": "./.secrets/provider-signing-key.pem",
+    "manifest_path": "./data/offers.json",
+    "seq_epoch": 1
+  },
+  "exchange": {
+    "base_url": "https://exchange.example.invalid"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8443,
+    "tls": {
+      "cert_path": "./.secrets/tls-cert.pem",
+      "key_path": "./.secrets/tls-key.pem"
+    },
+    "allow_insecure_http": false
+  },
+  "pricing_loop": {
+    "poll_interval_ms": 30000,
+    "undercut_bps": 250,
+    "valid_for_ms": 300000
+  },
+  "offers": [
+    {
+      "offer_id": "<your-provider-slug>:<offer-name>",
+      "model_id": "<model-id>",
+      "served_model": "<served-model-id>",
+      "metering_profile_id": "<metering-profile-id>",
+      "supply_class": "spot",
+      "region": "<region>",
+      "precision": "<precision>",
+      "data_collection": "deny",
+      "firm_cap_enforced": true,
+      "floors": {
+        "min_input": 10000,
+        "min_cache_read": 2000,
+        "min_output": 40000
+      },
+      "fixed_fee_nanos": 0,
+      "upstream_fee_bps_included": 0,
+      "media_token_cost": {
+        "image_max_tokens_per_item": 4096
+      },
+      "length_band": {
+        "min_prompt_tokens": 0,
+        "max_prompt_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "supported_features": [
+        "chat.completions",
+        "streaming",
+        "tools"
+      ],
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "service_class": {
+        "ttft_ms": 2500,
+        "completion_ms": 30000,
+        "tps_target": 120
+      },
+      "capacity": {
+        "max_concurrent_streams": 32,
+        "max_tps": 3840
+      }
+    }
+  ]
+}

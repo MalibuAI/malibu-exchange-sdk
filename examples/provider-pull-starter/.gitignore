@@ -1,0 +1,7 @@
+.secrets/
+data/
+node_modules/
+*.pem
+*.key
+manifest.json
+state.json

@@ -1,0 +1,16 @@
+{
+  "name": "malibu-provider-pull-starter",
+  "version": "0.1.0",
+  "description": "Reference starter kit for Mode B Pull providers: signed ce-bid/v1 manifest server and auto-pricing loop",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "provider-pull-starter": "./bin/provider-pull-starter.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
