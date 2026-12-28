@@ -32,6 +32,19 @@ jobs:
           node-version: "22"
       - run: node --test test/*.test.mjs
 
+  bench:
+    name: malibu-bench CLI (tools/malibu-bench)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/malibu-bench
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test test/*.test.mjs
+
   openapi:
     name: Lint OpenAPI 3.1 Spec
     runs-on: ubuntu-latest

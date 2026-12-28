@@ -15,6 +15,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `packages/ts` — TypeScript SDK: offline Ed25519 receipt/bid verifier and typed HTTP client (zero heavy runtime dependencies, Node.js 20+). See [`packages/ts/README.md`](packages/ts/README.md).
 - `packages/python` — Python SDK: typed models, offline Ed25519 receipt/bid verifier and stdlib HTTP client (`cryptography` only). See [`packages/python/README.md`](packages/python/README.md).
 - `tools/malibu-probe` — Zero-dependency Node.js 20+ CLI to test any OpenAI- or Anthropic-compatible provider endpoint locally before listing on Malibu Exchange. See [`tools/malibu-probe/README.md`](tools/malibu-probe/README.md).
+- `tools/malibu-bench` — Zero-dependency Node.js 20+ CLI to benchmark live offers side by side: TTFT, decode tok/s, latency, usage, cost, `--max-usd` cap and offline receipt verification (table, Markdown, JSON). See [`tools/malibu-bench/README.md`](tools/malibu-bench/README.md).
 
 ## Quickstart
 
@@ -60,6 +61,14 @@ MALIBU_PROBE_API_KEY="$PROVIDER_API_KEY" \
 node tools/malibu-probe/bin/malibu-probe.mjs \
   --base-url https://api.example-provider.com/v1 \
   --model my-model
+```
+
+## Offer Benchmark (`malibu-bench`)
+
+```bash
+MALIBU_API_KEY="<exchange-buyer-key>" \
+node tools/malibu-bench/bin/malibu-bench.mjs \
+  --model deepseek-v4.1-flash-1214 --runs 3 --max-usd 0.05
 ```
 
 ## Contributing
