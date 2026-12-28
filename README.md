@@ -15,6 +15,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `packages/ts` — TypeScript SDK: offline Ed25519 receipt/bid verifier and typed HTTP client (zero heavy runtime dependencies, Node.js 20+). See [`packages/ts/README.md`](packages/ts/README.md).
 - `packages/python` — Python SDK: typed models, offline Ed25519 receipt/bid verifier and stdlib HTTP client (`cryptography` only). See [`packages/python/README.md`](packages/python/README.md).
 - `tools/malibu-probe` — Zero-dependency Node.js 20+ CLI to test any OpenAI- or Anthropic-compatible provider endpoint locally before listing on Malibu Exchange. See [`tools/malibu-probe/README.md`](tools/malibu-probe/README.md).
+- `mcp/malibu-exchange-mcp` — Read-only MCP server (stdio) exposing live markets, offers, standing demand, verification receipts, and offline Ed25519 receipt verification to coding agents. See [`mcp/malibu-exchange-mcp/README.md`](mcp/malibu-exchange-mcp/README.md).
 
 ## Quickstart
 
