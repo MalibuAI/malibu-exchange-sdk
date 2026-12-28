@@ -190,12 +190,39 @@ export async function priceOnce(input) {
       return true;
     });
     const demandCeiling = demandCeilingFor(activeTargets, offer.model_id);
-    const quote = computeQuote({
-      floors: offer.floors,
-      competitors,
-      demandCeiling,
-      undercutBps: config.pricing_loop.undercut_bps,
-    });
+    const isPromo = offer.supply_class === "promo";
+    let quote;
+    let fixedFeeNanos = offer.fixed_fee_nanos;
+    let upstreamFeeBpsIncluded = offer.upstream_fee_bps_included;
+    if (isPromo) {
+      const notes = [];
+      if (
+        offer.floors.min_input !== 0 ||
+        offer.floors.min_cache_read !== 0 ||
+        offer.floors.min_output !== 0 ||
+        offer.fixed_fee_nanos !== 0 ||
+        offer.upstream_fee_bps_included !== 0
+      ) {
+        notes.push("promo offer pricing forced to 0 across all rate and fee fields");
+      }
+      quote = {
+        input_micro_usd_per_mtok: 0,
+        cache_read_micro_usd_per_mtok: 0,
+        cache_write_short_micro_usd_per_mtok: 0,
+        cache_write_long_micro_usd_per_mtok: 0,
+        output_micro_usd_per_mtok: 0,
+        notes,
+      };
+      fixedFeeNanos = 0;
+      upstreamFeeBpsIncluded = 0;
+    } else {
+      quote = computeQuote({
+        floors: offer.floors,
+        competitors,
+        demandCeiling,
+        undercutBps: config.pricing_loop.undercut_bps,
+      });
+    }
 
     // The exchange keeps a per-offer (seq_epoch, revision) high-water mark and rejects a
     // lower revision for the same seq_epoch, so derive revision from the clock in
@@ -226,8 +253,8 @@ export async function priceOnce(input) {
         cache_write_short_micro_usd_per_mtok: quote.cache_write_short_micro_usd_per_mtok,
         cache_write_long_micro_usd_per_mtok: quote.cache_write_long_micro_usd_per_mtok,
         output_micro_usd_per_mtok: quote.output_micro_usd_per_mtok,
-        fixed_fee_nanos: offer.fixed_fee_nanos,
-        upstream_fee_bps_included: offer.upstream_fee_bps_included,
+        fixed_fee_nanos: fixedFeeNanos,
+        upstream_fee_bps_included: upstreamFeeBpsIncluded,
       },
       media_token_cost: offer.media_token_cost,
       length_band: offer.length_band,

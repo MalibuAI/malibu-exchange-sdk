@@ -8,6 +8,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 
 - `spec/openapi.yaml` — OpenAPI 3.1 contract for `https://exchange.malibu.tech`.
 - `spec/receipt-verification.md` — Detached Ed25519 signature and canonical JSON verification rules.
+- `spec/pull-manifest.md` — Mode B Pull manifest contract (`provider.json`, `offers.json`, monotonic `(seq_epoch, revision)`, promo zero pricing, and `ce-bid/v1` signing).
 - `vectors/receipt-v1.json` — Public golden vectors covering bids (`ce-bid/v1`), receipts (`ce-receipt-core/v1`, `ce-receipt-buyer/v1`, `ce-receipt-provider/v1`), and adjustments (`ce-receipt-adjustment/v1`).
 - `vectors/verify_vectors.mjs` — Zero-dependency Node.js reference verifier for the golden vectors.
 - `crates/malibu-exchange-rs` — Rust crate: offline Ed25519 receipt & bid verifier (default features, no `reqwest`), optional async HTTP client (`client` feature), and the `malibu-verify-receipt` CLI. See [`crates/malibu-exchange-rs/README.md`](crates/malibu-exchange-rs/README.md).
@@ -86,7 +87,7 @@ node --test test/*.test.mjs
 
 ## Contributing
 
-Check the open [Issues](https://github.com/MalibuAI/malibu-exchange-sdk/issues) for starter tasks (MCP server, Go SDK, `malibu-bench` CLI, and Mode B Pull starter kit). Submit a solid PR and get it merged to receive a free `$29` Malibu Unlimited Plan. See [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
+Check the open [Issues](https://github.com/MalibuAI/malibu-exchange-sdk/issues) for starter tasks and open improvements. Submit a solid PR and get it merged to receive a free `$29` Malibu Unlimited Plan. See [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
 
 ## License
 

@@ -1842,6 +1842,52 @@ components:
             kid: { type: string }
             sig_b64: { type: string }
 
+    ProviderManifestBidPubKey:
+      type: object
+      additionalProperties: false
+      required: [kid, pubkey_b64]
+      description: Informational-only bid public key entry inside provider.json. Never creates, restores, rotates, or overrides registered signing keys.
+      properties:
+        kid: { type: string }
+        pubkey_b64: { type: string }
+
+    ProviderManifest:
+      type: object
+      additionalProperties: false
+      required: [provider_slug]
+      description: Mode B Pull provider.json metadata manifest (HTTPS, max 64 KiB, polled every 5m with +/-20% jitter).
+      properties:
+        provider_slug: { type: string }
+        endpoint_url:
+          type: string
+          format: uri
+          description: Canonical HTTPS dispatch endpoint URL. Verified against the registered endpoint on poll.
+        supported_dialects:
+          type: array
+          items: { type: string }
+        contact: { type: string }
+        bid_pubkeys:
+          type: array
+          description: Strictly informational; never mutates registered signing keys.
+          items:
+            $ref: "#/components/schemas/ProviderManifestBidPubKey"
+        metadata:
+          type: object
+          additionalProperties: true
+
+    OffersManifest:
+      type: object
+      additionalProperties: false
+      required: [seq_epoch, bids]
+      description: Mode B Pull offers.json signed bid manifest (HTTPS, max 2 MiB, polled every 30s with +/-20% jitter). Bare JSON arrays and unknown top-level fields are rejected.
+      properties:
+        seq_epoch: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        bids:
+          type: array
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/BidV1"
+
     HostedOfferPatch:
       type: object
       additionalProperties: false

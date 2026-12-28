@@ -30,8 +30,8 @@ Commands:
       --once runs a single iteration and prints a JSON summary.
 
   verify-bid --manifest <offers.json> --pubkey <b64> [--kid <kid>] [--ref-time-ms <ms>]
-      Verify every signed ce-bid/v1 bid in a manifest offline (strict base64url,
-      canonical JCS, Ed25519 signature, BidV1 shape).
+      Verify every signed ce-bid/v1 bid in a strict {"seq_epoch", "bids"} manifest
+      offline (strict base64url, canonical JCS, Ed25519 signature, BidV1 shape).
 
   verify-vectors [--vectors <path>]
       Verify the golden ce-bid/v1 vectors in vectors/receipt-v1.json with this

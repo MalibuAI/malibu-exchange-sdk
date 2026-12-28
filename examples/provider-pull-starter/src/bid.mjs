@@ -337,23 +337,31 @@ export function verifySignedBid(key, signedBid, refTimeMs = Date.now()) {
   return { bid: unsigned, signing: { kid: signingKid, sig_b64: signingSig }, canonicalBytes: canonical };
 }
 
-/** Extract signed bids from a manifest ({"seq_epoch":N,"bids":[...]} or a bare array). */
+/** Extract signed bids from a strict Pull manifest object ({"seq_epoch":N,"bids":[...]}). */
 export function parseManifest(manifest) {
-  let offers;
-  if (Array.isArray(manifest)) {
-    offers = manifest;
-  } else if (isPlainObject(manifest) && Array.isArray(manifest.bids)) {
-    offers = manifest.bids;
-    for (const signedBid of offers) {
-      if (isPlainObject(signedBid) && signedBid.seq_epoch !== manifest.seq_epoch) {
-        fail("invalid_payload", "every bid seq_epoch must equal the manifest seq_epoch");
-      }
-    }
-  } else {
-    fail("invalid_payload", 'manifest must be a JSON array or an object with a "bids" array');
+  if (!isPlainObject(manifest)) {
+    fail("invalid_payload", 'manifest must be a JSON object with shape {"seq_epoch": N, "bids": [...]}');
   }
+  const allowedKeys = new Set(["seq_epoch", "bids"]);
+  for (const key of Object.keys(manifest)) {
+    if (!allowedKeys.has(key)) {
+      fail("invalid_payload", `manifest has unexpected top-level field ${JSON.stringify(key)}`);
+    }
+  }
+  if (!isSafeUint(manifest.seq_epoch) || manifest.seq_epoch < 1) {
+    fail("invalid_payload", "manifest.seq_epoch must be an integer >= 1");
+  }
+  if (!Array.isArray(manifest.bids)) {
+    fail("invalid_payload", "manifest.bids must be an array");
+  }
+  const offers = manifest.bids;
   if (offers.length > 500) {
     fail("invalid_payload", "manifest must contain at most 500 offers");
+  }
+  for (const signedBid of offers) {
+    if (isPlainObject(signedBid) && signedBid.seq_epoch !== manifest.seq_epoch) {
+      fail("invalid_payload", "every bid seq_epoch must equal the manifest seq_epoch");
+    }
   }
   return offers;
 }

@@ -6,7 +6,7 @@ It contains:
 
 - a **minimal HTTPS manifest server** that serves `GET /offers.json` with the latest signed bids;
 - an **auto-pricing loop** that polls `GET /v1/exchange/standing-demand` and `GET /v1/exchange/offers?model=<id>`, computes floor-safe quotes, signs `ce-bid/v1` offers with Ed25519 and atomically rewrites the manifest;
-- an **offline bid verifier** (`verify-bid`, `verify-vectors`) implementing strict base64url, canonical JCS, Ed25519 and the `BidV1` shape from `spec/openapi.yaml`;
+- an **offline bid verifier** (`verify-bid`, `verify-vectors`) implementing strict base64url, canonical JCS, Ed25519 and the `BidV1` / `OffersManifest` shapes from `spec/openapi.yaml` and [`spec/pull-manifest.md`](../../spec/pull-manifest.md);
 - this README, a placeholder-only config template (`config.example.json`), and fully offline tests.
 
 Node.js 20+ standard library only — zero dependencies.
@@ -83,7 +83,9 @@ node bin/provider-pull-starter.mjs verify-bid \
   --ref-time-ms 1730000000000
 ```
 
-`verify-bid` checks strict unpadded base64url, canonical JCS serialization, Ed25519 over `"ce-bid/v1\n" || canonical_jcs_bytes` (with `signing` removed), the embedded `signing` object, and the full `BidV1` shape from `spec/openapi.yaml` (including `publisher_mode: "pull"`, required pricing fields, `valid_for_ms` between 5s and 1h, etc.). Key validity windows (`not_before_ms`, `not_after_ms`, `revoked_at_ms`, `compromised_at_ms`, `status`) are enforced against `--ref-time-ms` when present.
+`verify-bid` requires the strict `{"seq_epoch": N, "bids": [...]}` manifest object shape (integer `seq_epoch >= 1`, `bids` array, no unknown top-level keys; bare JSON arrays are rejected) and checks strict unpadded base64url, canonical JCS serialization, Ed25519 over `"ce-bid/v1\n" || canonical_jcs_bytes` (with `signing` removed), the embedded `signing` object, and the full `BidV1` shape from `spec/openapi.yaml` (including `publisher_mode: "pull"`, required pricing fields, `valid_for_ms` between 5s and 1h, etc.). Key validity windows (`not_before_ms`, `not_after_ms`, `revoked_at_ms`, `compromised_at_ms`, `status`) are enforced against `--ref-time-ms` when present.
+
+See [`spec/pull-manifest.md`](../../spec/pull-manifest.md) for the full `provider.json` and `offers.json` contract, monotonic `(seq_epoch, revision)` rules, and `supply_class: "promo"` zero-pricing requirements.
 
 ## Manifest served by `serve`
 
@@ -128,9 +130,10 @@ Each iteration (`poll_interval_ms`, default 30s):
    where `undercut(price, bps) = floor(price * (10000 - bps) / 10000)` in exact integer math.
    `cache_write_short` and `cache_write_long` mirror the `input` quote.
 
-4. **Cost floors are inviolable**: `input >= floors.min_input`, `cache_read >= floors.min_cache_read`, `output >= floors.min_output`. If the floor makes it impossible to meet a demand ceiling, the quote stays at the floor and a `note` is emitted (`cost floor prevents meeting demand ceiling ...`).
-5. The quote is signed as a `ce-bid/v1` with `publisher_mode: "pull"`, a per-process random `session_nonce`, `seq_epoch` from config, a per-offer `revision` taken from the clock in microseconds (so it keeps increasing across restarts; the exchange rejects a lower revision for the same `seq_epoch`; keep the host clock NTP-synced and no more than 60 s ahead), `issued_at_ms = now`, `valid_for_ms` from config (5s–3600s) and the configured offer metadata.
-6. Every signed bid is self-verified, then `{ "seq_epoch": <provider.seq_epoch>, "bids": [...] }` is written atomically (temp file + rename) to `provider.manifest_path`.
+4. **Promo offers are always zero-priced.** When `supply_class` is `"promo"`, all input, cache, output rates, `fixed_fee_nanos`, and `upstream_fee_bps_included` are forced to `0` regardless of configured floors, fees, competitors, or demand ceilings.
+5. **Cost floors are inviolable** for non-promo offers (`spot`, `fallback`): `input >= floors.min_input`, `cache_read >= floors.min_cache_read`, `output >= floors.min_output`. If the floor makes it impossible to meet a demand ceiling, the quote stays at the floor and a `note` is emitted (`cost floor prevents meeting demand ceiling ...`).
+6. The quote is signed as a `ce-bid/v1` with `publisher_mode: "pull"`, a per-process random `session_nonce`, `seq_epoch` from config, a per-offer `revision` taken from the clock in microseconds (so it keeps increasing across restarts; the exchange rejects a lower revision for the same `seq_epoch`; keep the host clock NTP-synced and no more than 60 s ahead), `issued_at_ms = now`, `valid_for_ms` from config (5s–3600s) and the configured offer metadata.
+7. Every signed bid is self-verified, then `{ "seq_epoch": <provider.seq_epoch>, "bids": [...] }` is written atomically (temp file + rename) to `provider.manifest_path`.
 
 The loop does not need API keys: standing-demand, offers, keys and vectors are public.
 

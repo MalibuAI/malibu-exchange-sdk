@@ -693,6 +693,133 @@ test("generate-key and verify-bid CLI flow", async (t) => {
   ]);
   assert.equal(rejected.exitCode, 1);
   assert.match(rejected.stderr, /bad_signature/);
+
+  // Reject bare JSON arrays, alternate wrappers, invalid seq_epoch, and unknown top-level keys.
+  const bareListPath = path.join(dir, "bare-list.json");
+  fs.writeFileSync(bareListPath, JSON.stringify([signed]));
+  const bareRes = await main([
+    "verify-bid",
+    "--manifest",
+    bareListPath,
+    "--pubkey",
+    match[1],
+    "--kid",
+    "myorg-pull-1",
+  ]);
+  assert.equal(bareRes.exitCode, 1);
+  assert.match(bareRes.stderr, /invalid_payload/);
+
+  const unknownKeyPath = path.join(dir, "unknown-key.json");
+  fs.writeFileSync(unknownKeyPath, JSON.stringify({ seq_epoch: 1, bids: [signed], extra: true }));
+  const unknownKeyRes = await main([
+    "verify-bid",
+    "--manifest",
+    unknownKeyPath,
+    "--pubkey",
+    match[1],
+    "--kid",
+    "myorg-pull-1",
+  ]);
+  assert.equal(unknownKeyRes.exitCode, 1);
+  assert.match(unknownKeyRes.stderr, /unexpected top-level field "extra"/);
+
+  const badEpochPath = path.join(dir, "bad-epoch.json");
+  fs.writeFileSync(badEpochPath, JSON.stringify({ seq_epoch: 0, bids: [signed] }));
+  const badEpochRes = await main([
+    "verify-bid",
+    "--manifest",
+    badEpochPath,
+    "--pubkey",
+    match[1],
+    "--kid",
+    "myorg-pull-1",
+  ]);
+  assert.equal(badEpochRes.exitCode, 1);
+  assert.match(badEpochRes.stderr, /seq_epoch must be an integer >= 1/);
+
+  assert.throws(() => parseManifest([signed]), (error) => error.code === "invalid_payload");
+  assert.throws(
+    () => parseManifest({ offers: [signed] }),
+    (error) => error.code === "invalid_payload",
+  );
+  assert.throws(
+    () => parseManifest({ seq_epoch: 1, bids: [signed], foo: "bar" }),
+    (error) => error.code === "invalid_payload",
+  );
+  assert.throws(
+    () => parseManifest({ seq_epoch: 0, bids: [] }),
+    (error) => error.code === "invalid_payload",
+  );
+  assert.throws(
+    () => parseManifest({ bids: [signed] }),
+    (error) => error.code === "invalid_payload",
+  );
+});
+
+test("priceOnce enforces zero pricing across all rate and fee fields for promo offers", async (t) => {
+  const mock = await startMockExchange();
+  t.after(() => mock.close());
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { keyPath, publicKeyB64 } = writeTestKey(dir);
+  const manifestPath = path.join(dir, "data", "offers.json");
+  const promoTerms = {
+    sponsor: "provider",
+    promo_id: "myorg:daily-free",
+    shared_quota_pool_id: "myorg:pool-a",
+    total_requests_remaining: 100,
+    per_buyer_daily_requests: 10,
+    quota_reset_at_ms: 1700086400000,
+  };
+  const config = makeConfig(mock.baseUrl, keyPath, manifestPath, {
+    offers: [
+      makeOfferConfig({
+        offer_id: "myorg:model-a-promo",
+        supply_class: "promo",
+        floors: { min_input: 15000, min_cache_read: 3000, min_output: 60000 },
+        fixed_fee_nanos: 500,
+        upstream_fee_bps_included: 250,
+        promo: promoTerms,
+      }),
+    ],
+  });
+  const issuedAt = 1700000000000;
+  const result = await priceOnce({
+    config,
+    signingKeyPath: keyPath,
+    manifestPath,
+    state: createPricingState(),
+    now: () => issuedAt,
+  });
+  assert.equal(result.offer_count, 1);
+  assert.deepEqual(result.offers[0].pricing, {
+    input_micro_usd_per_mtok: 0,
+    cache_read_micro_usd_per_mtok: 0,
+    cache_write_short_micro_usd_per_mtok: 0,
+    cache_write_long_micro_usd_per_mtok: 0,
+    output_micro_usd_per_mtok: 0,
+  });
+  assert.equal(result.offers[0].notes.length, 1);
+  assert.match(result.offers[0].notes[0], /promo offer pricing forced to 0/);
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const offers = parseManifest(manifest);
+  const verified = verifySignedBid(
+    { kid: "myorg-pull-1", purpose: "bid", pubkey_b64: publicKeyB64 },
+    offers[0],
+    issuedAt,
+  );
+  assert.equal(verified.bid.supply_class, "promo");
+  assert.deepEqual(verified.bid.promo, promoTerms);
+  assert.deepEqual(verified.bid.pricing, {
+    input_micro_usd_per_mtok: 0,
+    cache_read_micro_usd_per_mtok: 0,
+    cache_write_short_micro_usd_per_mtok: 0,
+    cache_write_long_micro_usd_per_mtok: 0,
+    output_micro_usd_per_mtok: 0,
+    fixed_fee_nanos: 0,
+    upstream_fee_bps_included: 0,
+  });
 });
 
 test("verify-vectors CLI verifies the golden vectors", async () => {
