@@ -195,7 +195,7 @@ export function validateConfig(config) {
   requireString(provider, "signing_key_path", "provider");
   requireString(provider, "manifest_path", "provider");
   if (provider.seq_epoch !== undefined) {
-    requireUint(provider, "seq_epoch", "provider");
+    requireUint(provider, "seq_epoch", "provider", { min: 1 });
   }
 
   const exchange = requireObject(config, "exchange", "");
@@ -257,6 +257,9 @@ export function validateConfig(config) {
   const seenIds = new Set();
   config.offers.forEach((offer, index) => {
     validateOffer(offer, index);
+    if (!offer.offer_id.startsWith(`${provider.slug}:`)) {
+      fail(`offers[${index}].offer_id`, `must start with "${provider.slug}:"`);
+    }
     if (seenIds.has(offer.offer_id)) {
       fail(`offers[${index}].offer_id`, `duplicates ${JSON.stringify(offer.offer_id)}`);
     }

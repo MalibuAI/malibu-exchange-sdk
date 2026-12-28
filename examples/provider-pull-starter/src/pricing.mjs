@@ -260,7 +260,8 @@ export async function priceOnce(input) {
     });
   }
 
-  const manifest = { offers: signedBids };
+  // Exchange Pull manifest shape: {"seq_epoch": N, "bids": [...]} (unknown fields are rejected).
+  const manifest = { seq_epoch: config.provider.seq_epoch ?? 1, bids: signedBids };
   const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
   fs.mkdirSync(path.dirname(path.resolve(manifestPath)), { recursive: true });
   const tempPath = `${manifestPath}.tmp-${process.pid}`;

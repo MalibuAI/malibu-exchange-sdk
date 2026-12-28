@@ -334,15 +334,20 @@ export function verifySignedBid(key, signedBid, refTimeMs = Date.now()) {
   return { bid: unsigned, signing: { kid: signingKid, sig_b64: signingSig }, canonicalBytes: canonical };
 }
 
-/** Extract signed offers from a manifest ({"offers":[...]} or a bare array). */
+/** Extract signed bids from a manifest ({"seq_epoch":N,"bids":[...]} or a bare array). */
 export function parseManifest(manifest) {
   let offers;
   if (Array.isArray(manifest)) {
     offers = manifest;
-  } else if (isPlainObject(manifest) && Array.isArray(manifest.offers)) {
-    offers = manifest.offers;
+  } else if (isPlainObject(manifest) && Array.isArray(manifest.bids)) {
+    offers = manifest.bids;
+    for (const signedBid of offers) {
+      if (isPlainObject(signedBid) && signedBid.seq_epoch !== manifest.seq_epoch) {
+        fail("invalid_payload", "every bid seq_epoch must equal the manifest seq_epoch");
+      }
+    }
   } else {
-    fail("invalid_payload", 'manifest must be a JSON array or an object with an "offers" array');
+    fail("invalid_payload", 'manifest must be a JSON array or an object with a "bids" array');
   }
   if (offers.length > 500) {
     fail("invalid_payload", "manifest must contain at most 500 offers");

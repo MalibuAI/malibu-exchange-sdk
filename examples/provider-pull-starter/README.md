@@ -91,7 +91,8 @@ node bin/provider-pull-starter.mjs verify-bid \
 
 ```json
 {
-  "offers": [
+  "seq_epoch": 1,
+  "bids": [
     {
       "schema": "ce-bid/v1",
       "provider_id": "...",
@@ -129,7 +130,7 @@ Each iteration (`poll_interval_ms`, default 30s):
 
 4. **Cost floors are inviolable**: `input >= floors.min_input`, `cache_read >= floors.min_cache_read`, `output >= floors.min_output`. If the floor makes it impossible to meet a demand ceiling, the quote stays at the floor and a `note` is emitted (`cost floor prevents meeting demand ceiling ...`).
 5. The quote is signed as a `ce-bid/v1` with `publisher_mode: "pull"`, a per-process random `session_nonce`, `seq_epoch` from config, monotonic `revision` per offer, `issued_at_ms = now`, `valid_for_ms` from config (5s–3600s) and the configured offer metadata.
-6. Every signed bid is self-verified, then `{ "offers": [...] }` is written atomically (temp file + rename) to `provider.manifest_path`.
+6. Every signed bid is self-verified, then `{ "seq_epoch": <provider.seq_epoch>, "bids": [...] }` is written atomically (temp file + rename) to `provider.manifest_path`.
 
 The loop does not need API keys: standing-demand, offers, keys and vectors are public.
 

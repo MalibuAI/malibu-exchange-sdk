@@ -438,8 +438,11 @@ test("priceOnce signs floor-safe pull bids and updates revisions atomically", as
   assert.deepEqual(result.offers[0].notes, []);
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.deepEqual(Object.keys(manifest).sort(), ["bids", "seq_epoch"]);
+  assert.equal(manifest.seq_epoch, 1);
   const offers = parseManifest(manifest);
   assert.equal(offers.length, 1);
+  assert.equal(offers[0].seq_epoch, manifest.seq_epoch);
   const key = { kid: "myorg-pull-1", purpose: "bid", pubkey_b64: publicKeyB64 };
   const verified = verifySignedBid(key, offers[0], issuedAt);
   assert.equal(verified.bid.publisher_mode, "pull");
@@ -577,7 +580,7 @@ test("manifest server serves fresh signed offers over HTTP (local mode) and requ
 
   const signed = signBid(privateKey, "myorg-pull-1", makeUnsignedBid({ issued_at_ms: 1700000000000 }));
   fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-  fs.writeFileSync(manifestPath, JSON.stringify({ offers: [signed] }, null, 2));
+  fs.writeFileSync(manifestPath, JSON.stringify({ seq_epoch: 1, bids: [signed] }, null, 2));
 
   const response = await fetch(`${base}/offers.json`);
   assert.equal(response.status, 200);
@@ -639,7 +642,7 @@ test("generate-key and verify-bid CLI flow", async (t) => {
   const privateKey = loadSigningKey(keyPath);
   const signed = signBid(privateKey, "myorg-pull-1", makeUnsignedBid({ issued_at_ms: 1700000000000 }));
   const manifestPath = path.join(dir, "offers.json");
-  fs.writeFileSync(manifestPath, JSON.stringify({ offers: [signed] }, null, 2));
+  fs.writeFileSync(manifestPath, JSON.stringify({ seq_epoch: 1, bids: [signed] }, null, 2));
 
   const verified = await main([
     "verify-bid",
@@ -672,7 +675,7 @@ test("generate-key and verify-bid CLI flow", async (t) => {
   const sig = tampered.signing.sig_b64;
   tampered.signing.sig_b64 = (sig.startsWith("A") ? "B" : "A") + sig.slice(1);
   const tamperedPath = path.join(dir, "tampered.json");
-  fs.writeFileSync(tamperedPath, JSON.stringify({ offers: [tampered] }));
+  fs.writeFileSync(tamperedPath, JSON.stringify({ seq_epoch: 1, bids: [tampered] }));
   const rejected = await main([
     "verify-bid",
     "--manifest",
