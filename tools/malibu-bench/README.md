@@ -46,8 +46,18 @@ Without any spend flag the run is capped at `$0.50`. Raise it with
 | `--format <fmt>` | `table` (default), `markdown` or `json`. |
 | `--timeout-ms <ms>` | Per-request timeout (default `60000`). |
 | `--base-url <url>` | Exchange base URL (default `https://exchange.malibu.tech`). |
+| `--describe` | Print a machine-readable JSON document (flags, types, required/default values, exit codes and output fields) and exit `0`. Needs no network access and no `MALIBU_API_KEY`. |
 | `-h`, `--help` | Show help. |
 | `--version` | Print the version. |
+
+### Machine-readable CLI metadata (`--describe`)
+
+`malibu-bench --describe` prints a single JSON document — `name`, `version`,
+`description`, `usage`, `exitCodes`, `environment`, `options` (name, flag,
+type, required, default and description; aliases and enums included),
+`output.formats`, `output.fields` for the JSON report and `output.tableColumns`
+— and exits `0` without network access or `MALIBU_API_KEY`. Coding agents can
+inspect it instead of scraping `--help`.
 
 ### Offer selection
 
@@ -99,7 +109,7 @@ Total cost: $0.0007119 | receipts verified: 3/3
 
 ### Exit codes
 
-- `0` — completed (including a clean `--max-usd` stop).
+- `0` — completed (including a clean `--max-usd` stop); also `--help`, `--version` and `--describe`.
 - `1` — runtime error (offers/keys fetch, unknown offer, missing pricing for `--max-usd`) or any failed run / unverified receipt.
 - `2` — usage error (invalid/missing arguments, missing `MALIBU_API_KEY`).
 
@@ -110,7 +120,7 @@ cd tools/malibu-bench
 node --test test/*.test.mjs
 ```
 
-Tests run fully offline against a local mock exchange (`test/mock-server.mjs`) with zero live API calls: every report format, offer selection, `X-CE-Pin-Offer` and auth headers, SSE timing metrics, receipt verification against golden vectors (`vectors/receipt-v1.json`), tampered receipts, revoked/expired keys, custom prompts, `--max-usd` refusal and mid-run stubbing, missing API key, and a spawned bin integration test. The test key is asserted absent from stdout/stderr.
+Tests run fully offline against a local mock exchange (`test/mock-server.mjs`) with zero live API calls: every report format, offer selection, `X-CE-Pin-Offer` and auth headers, SSE timing metrics, receipt verification against golden vectors (`vectors/receipt-v1.json`), tampered receipts, revoked/expired keys, custom prompts, `--max-usd` refusal and mid-run stubbing, missing API key, `--describe` JSON/flag parity, and a spawned bin integration test. The test key is asserted absent from stdout/stderr.
 
 ## Source layout
 

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { estimateRunCostNanos, formatUsdNanos, parseUsdToNanos } from "../src/bench.mjs";
-import { DEFAULT_MAX_USD, main, parseCliArgs } from "../src/cli.mjs";
+import { CLI_OPTION_NAMES, DEFAULT_MAX_USD, USAGE, VERSION, main, parseCliArgs } from "../src/cli.mjs";
 import { verifyReceiptBundle } from "../src/verify.mjs";
 import { TEST_API_KEY, TEST_MODEL, startMockExchange } from "./mock-server.mjs";
 
@@ -359,6 +359,37 @@ test("help, version and invalid arguments", async () => {
   });
   assert.equal(bad.exitCode, 2);
   assert.match(bad.stderr, /invalid --runs/);
+});
+
+test("--describe returns JSON metadata without network or API key and matches the CLI flags", async () => {
+  const result = await main(["--describe"], {});
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  const doc = JSON.parse(result.stdout);
+  assert.equal(doc.name, "malibu-bench");
+  assert.equal(doc.version, VERSION);
+  assert.equal(typeof doc.description, "string");
+  assert.deepEqual(Object.keys(doc.exitCodes).sort(), ["0", "1", "2"]);
+
+  const names = doc.options.map((option) => option.name);
+  assert.deepEqual([...names].sort(), [...CLI_OPTION_NAMES].sort());
+  for (const option of doc.options) {
+    assert.ok(option.flag.startsWith("--"), option.name);
+    assert.equal(typeof option.type, "string", option.name);
+    assert.equal(typeof option.required, "boolean", option.name);
+    assert.ok(Object.hasOwn(option, "default"), `${option.name} must document a default`);
+    assert.ok(USAGE.includes(option.flag), `USAGE is missing ${option.flag}`);
+  }
+  assert.equal(doc.options.find((option) => option.name === "model").required, true);
+  assert.equal(doc.options.find((option) => option.name === "max-usd").default, DEFAULT_MAX_USD);
+  assert.equal(doc.options.find((option) => option.name === "no-spend-cap").aliasOf, "no-cap");
+
+  assert.deepEqual(doc.output.formats, ["table", "markdown", "json"]);
+  const fieldNames = doc.output.fields.map((field) => field.name);
+  for (const expected of ["model", "offers", "totalCostNanos", "totalCostUsd", "stoppedReason"]) {
+    assert.ok(fieldNames.includes(expected), `output fields missing ${expected}`);
+  }
+  assert.ok(Array.isArray(doc.output.tableColumns) && doc.output.tableColumns.length > 0);
 });
 
 test("bin script prints the table, hides the API key and exits 0", async (t) => {

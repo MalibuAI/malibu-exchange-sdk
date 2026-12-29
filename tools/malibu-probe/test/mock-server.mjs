@@ -82,6 +82,39 @@ export async function startMockServer() {
       }
       const model = body?.model ?? "unknown-model";
 
+      if (body?.cache_salt !== undefined) {
+        if (state.cacheScenario !== scenario) {
+          state.cacheScenario = scenario;
+          state.cacheSeen = new Set();
+          state.cacheCount = 0;
+        }
+        const salt = body.cache_salt;
+        const repeat = state.cacheSeen.has(salt);
+        const anySeen = state.cacheSeen.size > 0;
+        state.cacheSeen.add(salt);
+        state.cacheCount += 1;
+        let cached = repeat ? 16 : 0;
+        if (scenario === "cache_cross_salt_leak") {
+          cached = anySeen ? 16 : 0;
+        } else if (scenario === "cache_partial_hits") {
+          cached = repeat && state.cacheCount !== 2 ? 16 : 0;
+        }
+        const usage = { prompt_tokens: 24, completion_tokens: 2, total_tokens: 26 };
+        if (scenario === "cache_out_of_bounds") {
+          usage.prompt_tokens_details = { cached_tokens: 25 };
+        } else if (scenario === "cache_flat_field") {
+          usage.cached_tokens = cached;
+        } else if (scenario !== "cache_omitted") {
+          usage.prompt_tokens_details = { cached_tokens: cached };
+        }
+        sendJson(
+          res,
+          200,
+          chatCompletion(model, { content: "cache-probe-completion-sentinel" }, "stop", usage),
+        );
+        return;
+      }
+
       if (body?.stream === true) {
         res.writeHead(200, {
           "content-type": "text/event-stream",

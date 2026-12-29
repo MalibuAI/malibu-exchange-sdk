@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 import { describeError, readSse, requestJson, timeoutSignal } from "./http.mjs";
 
 /** Tiny inline 1x1 red PNG used by the optional --vision check. */
@@ -5,6 +7,23 @@ export const PNG_1X1_RED_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 const OPENAI_FINISH_REASONS = new Set(["stop", "length", "tool_calls", "content_filter", "function_call"]);
+
+/** Long, cache-friendly prompt used by the optional --check-cache-report probe. */
+export const CACHE_PROBE_PROMPT = [
+  "You are verifying prompt-cache reporting on an OpenAI-compatible inference server.",
+  "Read the following reference notes carefully, then reply with the single word OK.",
+  "",
+  "Reference notes:",
+  "A prefix cache stores previously processed prompt tokens so a later request with the same",
+  "leading tokens can skip recomputation. Servers that expose prompt-cache telemetry report",
+  "the number of cached prompt tokens in usage details for every response, including zero",
+  "when a request misses the cache. Cache salts isolate one tenant's cached prefixes from",
+  "another's, so a request carrying a fresh random salt must not observe cached tokens",
+  "from requests that used a different salt.",
+].join("\n");
+
+/** Fresh 256-bit cache_salt sequence: cold, hit, cold, hit, hit (when prefix caching is active). */
+export const CACHE_SALT_SEQUENCE = ["A", "A", "B", "B", "A"];
 
 const WEATHER_TOOL = {
   type: "function",
@@ -476,6 +495,122 @@ async function checkReasoningNone(ctx) {
   });
 }
 
+/**
+ * Extract an explicit cached_tokens count from an OpenAI-style usage object.
+ * Prefers the standard usage.prompt_tokens_details.cached_tokens field and
+ * falls back to a flattened usage.cached_tokens field.
+ */
+export function extractCachedTokens(usage) {
+  if (!isPlainObject(usage)) {
+    return { present: false };
+  }
+  const details = usage.prompt_tokens_details;
+  if (isPlainObject(details) && Object.hasOwn(details, "cached_tokens")) {
+    return { present: true, value: details.cached_tokens, path: "usage.prompt_tokens_details.cached_tokens" };
+  }
+  if (Object.hasOwn(usage, "cached_tokens")) {
+    return { present: true, value: usage.cached_tokens, path: "usage.cached_tokens" };
+  }
+  return { present: false };
+}
+
+async function checkCacheReport(ctx) {
+  const name = "cache.report";
+  return guarded(name, ctx.timeoutMs, async () => {
+    const saltA = crypto.randomBytes(32).toString("base64url");
+    const saltB = crypto.randomBytes(32).toString("base64url");
+    const salts = { A: saltA, B: saltB };
+    const calls = [];
+
+    for (let index = 0; index < CACHE_SALT_SEQUENCE.length; index += 1) {
+      const response = await requestJson({
+        url: `${ctx.rootUrl}/chat/completions`,
+        method: "POST",
+        headers: authHeaders(ctx.apiKey),
+        timeoutMs: ctx.timeoutMs,
+        body: {
+          model: ctx.model,
+          messages: [{ role: "user", content: CACHE_PROBE_PROMPT }],
+          max_tokens: 8,
+          stream: false,
+          cache_salt: salts[CACHE_SALT_SEQUENCE[index]],
+        },
+      });
+      const label = `call ${index + 1}`;
+      if (!response.ok) {
+        return fail(name, `${label}: ${httpFailure(response)}`);
+      }
+      if (response.jsonError || !isPlainObject(response.json)) {
+        return fail(name, `${label}: response is not a JSON object`);
+      }
+      const usage = isPlainObject(response.json.usage) ? response.json.usage : undefined;
+      if (!usage) {
+        return fail(name, `${label}: missing usage object`);
+      }
+      const promptTokens = usage.prompt_tokens;
+      if (!Number.isInteger(promptTokens) || promptTokens < 0) {
+        return fail(name, `${label}: usage.prompt_tokens is missing or not a non-negative integer`);
+      }
+      const cached = extractCachedTokens(usage);
+      if (!cached.present) {
+        return fail(name, `${label}: response omitted cached_tokens (usage.prompt_tokens_details.cached_tokens)`);
+      }
+      if (!Number.isInteger(cached.value) || cached.value < 0) {
+        return fail(
+          name,
+          `${label}: cached_tokens ${JSON.stringify(cached.value)} is not a non-negative integer`,
+        );
+      }
+      if (cached.value > promptTokens) {
+        return fail(
+          name,
+          `${label}: cached_tokens ${cached.value} is out of bounds for prompt_tokens ${promptTokens}`,
+        );
+      }
+      calls.push(cached.value);
+    }
+
+    if (calls[0] > 0) {
+      return fail(
+        name,
+        `cache salt isolation failed: call 1 (fresh salt A) reported cached_tokens=${calls[0]}`,
+      );
+    }
+    if (calls[2] > 0) {
+      return fail(
+        name,
+        `cross-salt cache leak: call 3 (fresh salt B) reported cached_tokens=${calls[2]}`,
+      );
+    }
+
+    const repeatCalls = [
+      [1, "call 2 (salt A repeat)"],
+      [3, "call 4 (salt B repeat)"],
+      [4, "call 5 (salt A repeat)"],
+    ];
+    const hits = repeatCalls.map(([index]) => calls[index] > 0);
+    if (hits.some(Boolean)) {
+      const missing = repeatCalls
+        .filter((_, position) => !hits[position])
+        .map(([index]) => `call ${index + 1}`);
+      if (missing.length > 0) {
+        return fail(
+          name,
+          `prefix caching active but expected cache hit missing on ${missing.join(", ")}; cached_tokens=[${calls.join(",")}]`,
+        );
+      }
+      return pass(
+        name,
+        `cached_tokens=[${calls.join(",")}]; cache hits on repeat calls 2, 4 and 5; salts redacted`,
+      );
+    }
+    return pass(
+      name,
+      `cached_tokens=[${calls.join(",")}]; explicit field on every call; prefix caching not observed; salts redacted`,
+    );
+  });
+}
+
 async function checkVision(ctx) {
   return guarded("vision", ctx.timeoutMs, async () => {
     const response = await requestJson({
@@ -590,6 +725,9 @@ export async function runChecks(ctx) {
   results.push(await checkToolChoiceNone(ctx));
   results.push(await checkResponseFormat(ctx));
   results.push(await checkReasoningNone(ctx));
+  if (ctx.checkCacheReport) {
+    results.push(await checkCacheReport(ctx));
+  }
   if (ctx.vision) {
     results.push(await checkVision(ctx));
   }

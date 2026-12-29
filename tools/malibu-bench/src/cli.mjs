@@ -27,6 +27,7 @@ Options:
   --no-cap             Run without any spend cap (alias: --no-spend-cap)
   --format <format>    table (default), markdown or json
   --timeout-ms <ms>    Per-request timeout in milliseconds (default: 60000)
+  --describe           Print machine-readable JSON describing flags, types, defaults, exit codes and output fields
   -h, --help           Show this help
   --version            Print the version
 
@@ -43,34 +44,244 @@ any failed run / unverified receipt, 2 usage error.`;
 
 const FORMATS = new Set(["table", "markdown", "json"]);
 
+const CLI_OPTIONS = {
+  "base-url": { type: "string" },
+  model: { type: "string" },
+  offer: { type: "string" },
+  "free-only": { type: "boolean", default: false },
+  runs: { type: "string", default: "3" },
+  prompt: { type: "string", multiple: true },
+  "max-tokens": { type: "string", default: "256" },
+  "max-usd": { type: "string" },
+  "no-cap": { type: "boolean", default: false },
+  "no-spend-cap": { type: "boolean", default: false },
+  format: { type: "string", default: "table" },
+  "timeout-ms": { type: "string", default: "60000" },
+  describe: { type: "boolean", default: false },
+  help: { type: "boolean", short: "h", default: false },
+  version: { type: "boolean", default: false },
+};
+
+/** Every flag name accepted by parseArgs; tests assert parity with DESCRIBE.options. */
+export const CLI_OPTION_NAMES = Object.keys(CLI_OPTIONS);
+
+/** Machine-readable CLI description printed by --describe (no network access, no API key). */
+export const DESCRIBE = {
+  name: "malibu-bench",
+  version: VERSION,
+  description:
+    "Benchmark live Malibu Exchange offers side by side: TTFT, decode tok/s, latency, usage, cost and offline receipt verification",
+  usage: "MALIBU_API_KEY=<key> malibu-bench --model <id> [options]",
+  exitCodes: {
+    "0": "completed (including a clean --max-usd stop)",
+    "1": "runtime error or any failed run / unverified receipt",
+    "2": "usage error",
+  },
+  environment: [
+    {
+      name: "MALIBU_API_KEY",
+      required: true,
+      description:
+        "Exchange buyer API key; read only from the environment and never printed or written to the report",
+    },
+  ],
+  options: [
+    {
+      name: "base-url",
+      flag: "--base-url",
+      type: "string",
+      required: false,
+      default: DEFAULT_BASE_URL,
+      description: "Exchange base URL",
+    },
+    {
+      name: "model",
+      flag: "--model",
+      type: "string",
+      required: true,
+      default: null,
+      description: "Model id to benchmark",
+    },
+    {
+      name: "offer",
+      flag: "--offer",
+      type: "string",
+      required: false,
+      default: null,
+      description: "Benchmark only this offer id (pinned with X-CE-Pin-Offer)",
+    },
+    {
+      name: "free-only",
+      flag: "--free-only",
+      type: "boolean",
+      required: false,
+      default: false,
+      description: "Benchmark only ready offers with is_free=true",
+    },
+    {
+      name: "runs",
+      flag: "--runs",
+      type: "integer",
+      required: false,
+      default: 3,
+      description: "Requests per offer",
+    },
+    {
+      name: "prompt",
+      flag: "--prompt",
+      type: "string",
+      multiple: true,
+      required: false,
+      default: DEFAULT_PROMPTS,
+      description: "Prompt text; repeat to customise the suite",
+    },
+    {
+      name: "max-tokens",
+      flag: "--max-tokens",
+      type: "integer",
+      required: false,
+      default: 256,
+      description: "max_tokens per request",
+    },
+    {
+      name: "max-usd",
+      flag: "--max-usd",
+      type: "string",
+      required: false,
+      default: DEFAULT_MAX_USD,
+      format: "decimal USD",
+      conflictsWith: ["no-cap", "no-spend-cap"],
+      description:
+        "Hard spend cap in USD checked before every request; mutually exclusive with --no-cap",
+    },
+    {
+      name: "no-cap",
+      flag: "--no-cap",
+      type: "boolean",
+      required: false,
+      default: false,
+      description: "Run without any spend cap",
+    },
+    {
+      name: "no-spend-cap",
+      flag: "--no-spend-cap",
+      type: "boolean",
+      required: false,
+      default: false,
+      aliasOf: "no-cap",
+      description: "Alias for --no-cap",
+    },
+    {
+      name: "format",
+      flag: "--format",
+      type: "string",
+      required: false,
+      default: "table",
+      enum: ["table", "markdown", "json"],
+      description: "Report format",
+    },
+    {
+      name: "timeout-ms",
+      flag: "--timeout-ms",
+      type: "integer",
+      required: false,
+      default: 60000,
+      unit: "milliseconds",
+      description: "Per-request timeout in milliseconds",
+    },
+    {
+      name: "describe",
+      flag: "--describe",
+      type: "boolean",
+      required: false,
+      default: false,
+      description:
+        "Print this JSON description and exit 0 without network access or an API key",
+    },
+    {
+      name: "help",
+      flag: "--help",
+      short: "-h",
+      type: "boolean",
+      required: false,
+      default: false,
+      description: "Show help",
+    },
+    {
+      name: "version",
+      flag: "--version",
+      type: "boolean",
+      required: false,
+      default: false,
+      description: "Print the version",
+    },
+  ],
+  output: {
+    formats: ["table", "markdown", "json"],
+    fields: [
+      { name: "baseUrl", type: "string", description: "Exchange base URL" },
+      { name: "model", type: "string", description: "Benchmarked model id" },
+      { name: "generatedAt", type: "string", description: "ISO-8601 timestamp of the report" },
+      { name: "runsPerOffer", type: "integer", description: "Requested runs per offer" },
+      { name: "maxTokens", type: "integer", description: "max_tokens sent per request" },
+      { name: "prompts", type: "array<string>", description: "Prompt suite used for the runs" },
+      {
+        name: "maxUsd",
+        type: "string|null",
+        description: "Applied spend cap in USD, or null when uncapped",
+      },
+      {
+        name: "offers",
+        type: "array<object>",
+        description:
+          "Per-offer results: offerId, displayName, providerSlug, modelId, isFree, ttftMsAvg, decodeTpsAvg, totalMsAvg, outputTokens, costUsd, costNanos, receiptsVerified, runsSent, runsCompleted, runs[]",
+      },
+      {
+        name: "runs",
+        type: "array<object>",
+        description:
+          "Per-run entries: run, prompt, ok, ttftMs, totalMs, decodeTps, promptTokens, completionTokens, costUsd, costNanos, receipt, receiptError, finishReason, error",
+      },
+      {
+        name: "totalCostNanos",
+        type: "string",
+        description: "Total verified cost in nanos (integer string)",
+      },
+      { name: "totalCostUsd", type: "number", description: "Total verified cost in USD" },
+      {
+        name: "stoppedReason",
+        type: "string|null",
+        description: "Why the benchmark stopped early, or null",
+      },
+    ],
+    tableColumns: [
+      "Offer",
+      "TTFT ms",
+      "Decode tok/s",
+      "Total ms",
+      "Out tok",
+      "Cost (USD)",
+      "Receipts",
+    ],
+  },
+};
+
 export function parseCliArgs(argv, env = process.env) {
   const { values } = parseArgs({
     args: argv,
-    options: {
-      "base-url": { type: "string" },
-      model: { type: "string" },
-      offer: { type: "string" },
-      "free-only": { type: "boolean", default: false },
-      runs: { type: "string", default: "3" },
-      prompt: { type: "string", multiple: true },
-      "max-tokens": { type: "string", default: "256" },
-      "max-usd": { type: "string" },
-      "no-cap": { type: "boolean", default: false },
-      "no-spend-cap": { type: "boolean", default: false },
-      format: { type: "string", default: "table" },
-      "timeout-ms": { type: "string", default: "60000" },
-      help: { type: "boolean", short: "h", default: false },
-      version: { type: "boolean", default: false },
-    },
+    options: CLI_OPTIONS,
     allowPositionals: false,
     strict: true,
   });
 
   if (values.help) {
-    return { help: true, version: false };
+    return { help: true, version: false, describe: false };
   }
   if (values.version) {
-    return { help: false, version: true };
+    return { help: false, version: true, describe: false };
+  }
+  if (values.describe) {
+    return { help: false, version: false, describe: true };
   }
 
   const model = values.model?.trim();
@@ -137,6 +348,7 @@ export function parseCliArgs(argv, env = process.env) {
   return {
     help: false,
     version: false,
+    describe: false,
     ctx: {
       baseUrl,
       model,
@@ -200,6 +412,9 @@ export async function main(argv, env = process.env) {
   }
   if (parsed.version) {
     return { exitCode: 0, stdout: `${VERSION}\n`, stderr: "" };
+  }
+  if (parsed.describe) {
+    return { exitCode: 0, stdout: `${JSON.stringify(DESCRIBE, null, 2)}\n`, stderr: "" };
   }
 
   const notice = capNotice(parsed.ctx.capSource);

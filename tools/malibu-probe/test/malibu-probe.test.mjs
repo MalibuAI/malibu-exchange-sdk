@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { CLI_OPTION_NAMES, USAGE, VERSION } from "../src/cli.mjs";
 import { apiRoot } from "../src/http.mjs";
 import { SseParser } from "../src/sse.mjs";
 import { startMockServer } from "./mock-server.mjs";
@@ -379,6 +380,172 @@ test("usage errors exit 2 and --help exits 0", async () => {
     assert.match(help.stdout, /^malibu-probe/);
     assert.match(help.stdout, /--base-url/);
     assert.match(help.stdout, /--anthropic/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("--describe prints JSON metadata without network or API key and matches the CLI flags", async () => {
+  const result = await runProbe(["--describe"], { env: {} });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  const doc = JSON.parse(result.stdout);
+  assert.equal(doc.name, "malibu-probe");
+  assert.equal(doc.version, VERSION);
+  assert.equal(typeof doc.description, "string");
+  assert.deepEqual(Object.keys(doc.exitCodes).sort(), ["0", "1", "2"]);
+
+  const names = doc.options.map((option) => option.name);
+  assert.deepEqual([...names].sort(), [...CLI_OPTION_NAMES].sort());
+  for (const option of doc.options) {
+    assert.ok(option.flag.startsWith("--"), option.name);
+    assert.equal(typeof option.type, "string", option.name);
+    assert.equal(typeof option.required, "boolean", option.name);
+    assert.ok(Object.hasOwn(option, "default"), `${option.name} must document a default`);
+    assert.ok(USAGE.includes(option.flag), `USAGE is missing ${option.flag}`);
+  }
+  assert.equal(doc.options.find((option) => option.name === "base-url").required, true);
+  assert.equal(doc.options.find((option) => option.name === "anthropic-auth").default, "x-api-key");
+  assert.equal(doc.options.find((option) => option.name === "check-cache-report").type, "boolean");
+
+  assert.equal(doc.checks.required.length, 7);
+  assert.ok(doc.checks.optional.some((check) => check.flag === "--check-cache-report"));
+  assert.ok(doc.checks.optional.some((check) => check.flag === "--vision"));
+  assert.equal(doc.output.format, "text");
+  assert.ok(Array.isArray(doc.output.fields) && doc.output.fields.length >= 5);
+});
+
+test("--check-cache-report validates cached_tokens across fresh 256-bit cache salts", async () => {
+  const server = await startMockServer();
+  try {
+    const { code, stdout, stderr } = await runProbe([
+      "--base-url",
+      server.url,
+      "--model",
+      MODEL,
+      "--api-key",
+      TEST_KEY,
+      "--check-cache-report",
+    ]);
+    assert.equal(code, 0, stdout + stderr);
+    assert.equal(stderr, "");
+    assert.ok(stdout.includes("8 passed, 0 failed"), stdout);
+    assert.ok(stdout.includes("Checks   : 8 (7 required + cache.report optional)"), stdout);
+
+    const row = parseRow(stdout, "cache.report");
+    assert.equal(row.result, "PASS", row.details);
+    assert.match(row.details, /cached_tokens=\[0,16,0,16,16\]/);
+    assert.match(row.details, /cache hits on repeat calls 2, 4 and 5/);
+
+    const cacheRequests = server.state.requests.filter(
+      (request) => request.url === "/v1/chat/completions" && request.body?.cache_salt !== undefined,
+    );
+    assert.equal(cacheRequests.length, 5);
+    const salts = cacheRequests.map((request) => request.body.cache_salt);
+    for (const salt of salts) {
+      assert.match(salt, /^[A-Za-z0-9_-]+$/);
+      assert.equal(Buffer.from(salt, "base64url").length, 32, "cache_salt must be 256 bits");
+    }
+    assert.equal(salts[0], salts[1]);
+    assert.equal(salts[2], salts[3]);
+    assert.equal(salts[4], salts[0]);
+    assert.notEqual(salts[0], salts[2]);
+
+    const firstBody = cacheRequests[0].body;
+    for (const request of cacheRequests) {
+      assert.equal(request.headers.authorization, `Bearer ${TEST_KEY}`);
+      assert.equal(request.body.model, firstBody.model);
+      assert.equal(request.body.stream, false);
+      assert.equal(request.body.max_tokens, firstBody.max_tokens);
+      assert.deepEqual(request.body.messages, firstBody.messages);
+      assert.ok(request.body.messages[0].content.length > 100);
+    }
+
+    for (const salt of new Set(salts)) {
+      assert.ok(!stdout.includes(salt), "raw cache_salt must never be printed");
+    }
+    assert.ok(
+      !stdout.includes("cache-probe-completion-sentinel"),
+      "completion text must never be printed",
+    );
+    assert.ok(!stdout.includes(TEST_KEY));
+  } finally {
+    await server.close();
+  }
+});
+
+test("--check-cache-report fails on omitted, out-of-bounds, leaked and missing cached_tokens", async () => {
+  const server = await startMockServer();
+  const cases = [
+    {
+      scenario: "cache_omitted",
+      detail: /call 1: response omitted cached_tokens/,
+    },
+    {
+      scenario: "cache_out_of_bounds",
+      detail: /call 1: cached_tokens 25 is out of bounds for prompt_tokens 24/,
+    },
+    {
+      scenario: "cache_cross_salt_leak",
+      detail: /cross-salt cache leak: call 3/,
+    },
+    {
+      scenario: "cache_partial_hits",
+      detail: /expected cache hit missing on call 2/,
+    },
+  ];
+  try {
+    for (const testCase of cases) {
+      server.state.scenario = testCase.scenario;
+      const result = await runProbe([
+        "--base-url",
+        server.url,
+        "--model",
+        MODEL,
+        "--api-key",
+        TEST_KEY,
+        "--check-cache-report",
+      ]);
+      assert.equal(result.code, 1, `${testCase.scenario}: expected exit 1\n${result.stdout}`);
+      assert.equal(result.stderr, "");
+      assert.ok(
+        result.stdout.includes("7 passed, 1 failed"),
+        `${testCase.scenario}: expected 7 passed, 1 failed in\n${result.stdout}`,
+      );
+      const row = parseRow(result.stdout, "cache.report");
+      assert.equal(row.result, "FAIL", `${testCase.scenario}: ${row.details}`);
+      assert.match(row.details, testCase.detail);
+
+      const cacheRequests = server.state.requests.filter(
+        (request) => request.url === "/v1/chat/completions" && request.body?.cache_salt !== undefined,
+      );
+      for (const request of cacheRequests) {
+        assert.ok(!result.stdout.includes(request.body.cache_salt), "raw cache_salt leaked");
+      }
+      assert.ok(!result.stdout.includes("cache-probe-completion-sentinel"));
+      assert.ok(!result.stdout.includes(TEST_KEY));
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+test("--check-cache-report accepts a flattened usage.cached_tokens field", async () => {
+  const server = await startMockServer();
+  try {
+    server.state.scenario = "cache_flat_field";
+    const result = await runProbe([
+      "--base-url",
+      server.url,
+      "--model",
+      MODEL,
+      "--api-key",
+      TEST_KEY,
+      "--check-cache-report",
+    ]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const row = parseRow(result.stdout, "cache.report");
+    assert.equal(row.result, "PASS", row.details);
   } finally {
     await server.close();
   }

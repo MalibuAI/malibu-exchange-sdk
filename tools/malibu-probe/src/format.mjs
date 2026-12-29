@@ -51,7 +51,11 @@ export function formatReport(results, ctx) {
 
   const passed = results.filter((result) => result.passed).length;
   const failed = results.length - passed;
-  const optional = [ctx.vision ? "vision" : null, ctx.anthropic ? "anthropic" : null].filter(Boolean);
+  const optional = [
+    ctx.checkCacheReport ? "cache.report" : null,
+    ctx.vision ? "vision" : null,
+    ctx.anthropic ? "anthropic" : null,
+  ].filter(Boolean);
   const headerLines = [
     "malibu-probe",
     `Base URL : ${ctx.rootUrl}`,
