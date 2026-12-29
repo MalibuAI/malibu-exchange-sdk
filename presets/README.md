@@ -118,6 +118,8 @@ Successful inference responses include `X-CE-Job-Id`,
 | Continue | OpenAI Chat Completions | Yes — `requestOptions.headers` | [continue/](continue/README.md) |
 | Qwen Code | OpenAI Chat Completions | Yes — `generationConfig.customHeaders` | [qwen-code/](qwen-code/README.md) |
 | Cursor | OpenAI Chat Completions | No | [cursor/](cursor/README.md) |
+| BloodType | OpenAI Chat Completions | Yes — `headers` in `models.json` (the `/provider custom` wizard sends none) | [bloodtype/](bloodtype/README.md) |
+| Typo | OpenAI Chat Completions | Yes — `headers` in `models.json` (the `/provider custom` wizard sends none) | [typo/](typo/README.md) |
 
 Clients without custom-header support can still talk to
 `deepseek-v4.1-flash-1214`; the exchange ranks the cheapest offer first, so a
@@ -128,7 +130,7 @@ forced from those clients.
 
 - [mcp/](mcp/README.md) — **no API key needed**: add the read-only `malibu-exchange-mcp` server (live markets, offers, verification receipts, offline receipt verification) to any MCP client
 - [native-code/](native-code/README.md) — Native Code via `omp` (`models.yml`, recommended), Claude Code/OpenCode CLI, or custom engine (`engines.json`)
-- [claude-code/](claude-code/README.md) — Claude Code (`settings.json`)
+- [claude-code/](claude-code/README.md) — Claude Code (`settings.json`, plus `/malibu` and `/receipt` slash commands)
 - [codex/](codex/README.md) — Codex CLI via a local LiteLLM Responses→Chat bridge
 - [opencode/](opencode/README.md) — OpenCode (`opencode.json`)
 - [cline/](cline/README.md) — Cline extension settings
@@ -138,3 +140,6 @@ forced from those clients.
 - [continue/](continue/README.md) — Continue `config.yaml`
 - [qwen-code/](qwen-code/README.md) — Qwen Code `settings.json` / env vars
 - [cursor/](cursor/README.md) — Cursor Override OpenAI Base URL
+- [bloodtype/](bloodtype/README.md) — BloodType via `/provider custom` (+ optional `models.json` headers)
+- [typo/](typo/README.md) — Typo via `/provider custom` (+ optional `models.json` headers)
+- [skills/malibu-exchange/](../skills/malibu-exchange/SKILL.md) — **installable Agent Skill** for `skills.sh` / coding agents (public market/offer lookup, free-tier testing with `X-CE-Free-Only: true`, offline Ed25519 receipt verification); also backs the Claude Code `/malibu` and `/receipt` slash commands in [claude-code/](claude-code/README.md#slash-commands-malibu-and-receipt)

@@ -86,3 +86,67 @@ Offer ids come from `GET https://exchange.malibu.tech/v1/exchange/offers`
 - **Native Code / other ADEs.** Any tool that launches the Claude Code CLI
   (including Native Code's **Claude Code** provider) inherits this
   configuration, because Claude Code reads `~/.claude/settings.json` itself.
+
+## Slash commands (`/malibu` and `/receipt`)
+
+Two optional Claude Code commands wrap the helper scripts bundled with the
+[`malibu-exchange` Agent Skill](../../skills/malibu-exchange/SKILL.md). The
+helper passes the bearer token to `curl` through `-K -` stdin, so
+`MALIBU_API_KEY` never appears in curl's process arguments.
+
+### Install
+
+1. Install the Agent Skill (places the helper under
+   `~/.claude/skills/malibu-exchange/scripts/`):
+
+   ```bash
+   npx skills add MalibuAI/malibu-exchange-sdk --skill malibu-exchange -g -a claude-code -y
+   ```
+
+   Or copy both files manually from this repository:
+
+   ```bash
+   mkdir -p ~/.claude/skills/malibu-exchange ~/.claude/commands
+   cp -R skills/malibu-exchange/scripts skills/malibu-exchange/SKILL.md ~/.claude/skills/malibu-exchange/
+   cp presets/claude-code/commands/malibu.md presets/claude-code/commands/receipt.md ~/.claude/commands/
+   ```
+
+2. Export your buyer key before launching Claude Code. It is required only for
+   `/malibu free ...` and `/receipt <job_id>`; public lookups and local receipt
+   verification need no key:
+
+   ```bash
+   export MALIBU_API_KEY="<YOUR_MALIBU_API_KEY>"
+   claude
+   ```
+
+   You can also add `"MALIBU_API_KEY": "<YOUR_MALIBU_API_KEY>"` to the `env`
+   block in `~/.claude/settings.json`.
+
+Requirements: `bash`, `curl` and Node.js 20+ (no npm packages).
+
+### Usage
+
+| Command | What it does |
+| --- | --- |
+| `/malibu` | Print helper usage |
+| `/malibu models` | `GET /v1/models` (public) |
+| `/malibu markets` | `GET /v1/exchange/markets` (public) |
+| `/malibu offers deepseek-v4.1-flash-1214` | `GET /v1/exchange/offers?model=...` (public) |
+| `/malibu promotions` | `GET /v1/exchange/promotions` (public free quota) |
+| `/malibu demand` | `GET /v1/exchange/standing-demand` (public) |
+| `/malibu verification <offer_id>` | Public offer verification receipt summary |
+| `/malibu free deepseek-v4.1-flash-1214 Reply with OK` | Free-tier `POST /v1/chat/completions` with `X-CE-Free-Only: true` |
+| `/receipt <job_id>` | Fetch `GET /v1/exchange/receipts/{job_id}` (bearer via stdin) and verify offline |
+| `/receipt ./bundle.json --keys ./keys.json` | Verify a local receipt bundle offline |
+
+The same helper can be used directly:
+
+```bash
+bash ~/.claude/skills/malibu-exchange/scripts/malibu.sh offers deepseek-v4.1-flash-1214
+bash ~/.claude/skills/malibu-exchange/scripts/malibu.sh --help
+```
+
+See [`skills/malibu-exchange/SKILL.md`](../../skills/malibu-exchange/SKILL.md)
+for the helper commands, the free-tier rules and the offline verification
+checks.

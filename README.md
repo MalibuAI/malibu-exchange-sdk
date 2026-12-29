@@ -12,7 +12,8 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `vectors/receipt-v1.json` — Public golden vectors covering bids (`ce-bid/v1`), receipts (`ce-receipt-core/v1`, `ce-receipt-buyer/v1`, `ce-receipt-provider/v1`), and adjustments (`ce-receipt-adjustment/v1`).
 - `vectors/verify_vectors.mjs` — Zero-dependency Node.js reference verifier for the golden vectors.
 - `crates/malibu-exchange-rs` — Rust crate: offline Ed25519 receipt & bid verifier (default features, no `reqwest`), optional async HTTP client (`client` feature), and the `malibu-verify-receipt` CLI. See [`crates/malibu-exchange-rs/README.md`](crates/malibu-exchange-rs/README.md).
-- `presets/` — Ready-to-use coding-agent setup guides and config files (Native Code, Claude Code, Codex, OpenCode, Cline, Roo Code, Goose, Aider, Continue, Qwen Code, Cursor). See [`presets/README.md`](presets/README.md).
+-- `presets/` — Ready-to-use coding-agent setup guides and config files (Native Code, Claude Code, Codex, OpenCode, Cline, Roo Code, Goose, Aider, Continue, Qwen Code, Cursor, BloodType, Typo). See [`presets/README.md`](presets/README.md).
+- `skills/malibu-exchange/` — Installable Agent Skill (`SKILL.md` + zero-dependency helper scripts): public market/offer lookup, free-tier testing (`X-CE-Free-Only: true`), and offline Ed25519 receipt verification. Install with `npx skills add MalibuAI/malibu-exchange-sdk`; it also backs the Claude Code `/malibu` and `/receipt` slash commands in [`presets/claude-code/`](presets/claude-code/README.md). See [`skills/malibu-exchange/SKILL.md`](skills/malibu-exchange/SKILL.md).
 - `packages/ts` — TypeScript SDK: offline Ed25519 receipt/bid verifier and typed HTTP client (zero heavy runtime dependencies, Node.js 20+). See [`packages/ts/README.md`](packages/ts/README.md).
 - `packages/python` — Python SDK: typed models, offline Ed25519 receipt/bid verifier and stdlib HTTP client (`cryptography` only). See [`packages/python/README.md`](packages/python/README.md).
 - `packages/go` — Go module: offline Ed25519 receipt/bid verifier and stdlib `net/http` client (keys, markets, `/v1/chat/completions`, `/v1/messages`). See [`packages/go/README.md`](packages/go/README.md).
@@ -68,6 +69,8 @@ node tools/malibu-probe/bin/malibu-probe.mjs \
   --model my-model
 ```
 
+Add `--check-cache-report` to verify that every response reports in-bounds `cached_tokens` and that fresh `cache_salt` values isolate the prompt cache (guards against vLLM `--enable-prompt-tokens-details` / SGLang `--enable-cache-report` omissions).
+
 ## Offer Benchmark (`malibu-bench`)
 
 Benchmark these offers yourself. Start with `--free-only` ($0 offers), then use an explicit `--max-usd`:
@@ -79,6 +82,18 @@ node tools/malibu-bench/bin/malibu-bench.mjs --model deepseek-v4.1-flash-1214 --
 ```
 
 Runs without a spend flag are capped at `$0.50`; `--no-cap` removes the cap explicitly.
+
+Both `malibu-probe` and `malibu-bench` accept `--describe`, which prints a single JSON document describing supported flags, types, defaults, exit codes and output fields without network access or an API key.
+
+## Agent Skill & Claude Code Slash Commands
+
+Install the `malibu-exchange` Agent Skill (public market/offer lookup, free-tier testing with `X-CE-Free-Only: true`, and offline Ed25519 receipt verification):
+
+```bash
+npx skills add MalibuAI/malibu-exchange-sdk --skill malibu-exchange -g
+```
+
+Claude Code users can also install the bundled `/malibu` and `/receipt` slash commands; they call a helper script that passes bearer tokens to `curl -K -` through stdin so keys never appear in process argv. See [`presets/claude-code/README.md`](presets/claude-code/README.md) and [`skills/malibu-exchange/SKILL.md`](skills/malibu-exchange/SKILL.md).
 
 ## MCP Server for Coding Agents (`malibu-exchange-mcp`)
 
