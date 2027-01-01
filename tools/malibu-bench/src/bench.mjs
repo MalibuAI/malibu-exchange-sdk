@@ -1,3 +1,13 @@
+import {
+  CACHE_PROMPT,
+  CACHE_PROMPT_LABEL,
+  checkBilling,
+  checkRequest,
+  inputCharge,
+  judgePair,
+  newCacheSalt,
+  summarizeCache,
+} from "./cache.mjs";
 import { SseParser } from "./sse.mjs";
 import { VerifyError, verifyReceiptBundle } from "./verify.mjs";
 
@@ -146,7 +156,36 @@ function average(values) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
-async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl, now, timeoutMs }) {
+class HttpError extends Error {
+  constructor(request, status, body) {
+    super(`${request} failed with HTTP ${status}${apiErrorSuffix(body)}`);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** A plain error code such as `rate_limited`; anything else from the server is dropped. */
+function safeCode(value) {
+  return typeof value === "string" && /^[a-z][a-z_]{0,39}$/.test(value) ? value : null;
+}
+
+/** Describe a failure without server text, which may quote the salt, the key or the prompt. */
+function describeQuietly(failure, timeoutMs, fallback) {
+  if (failure instanceof HttpError) {
+    let code = null;
+    try {
+      code = safeCode(JSON.parse(failure.body)?.error?.code);
+    } catch {
+      // Not JSON, so there is no code.
+    }
+    return `HTTP ${failure.status}${code === null ? "" : ` (${code})`}`;
+  }
+  if (failure instanceof VerifyError) return failure.code;
+  if (["AbortError", "TimeoutError"].includes(failure?.name)) return `timeout after ${timeoutMs} ms`;
+  return fallback;
+}
+
+async function runOnce({ ctx, offer, runNumber, prompt, cacheSalt, keysDocument, fetchImpl, now, timeoutMs }) {
   const started = now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -163,6 +202,8 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
   let error = null;
   let ok = false;
   let usage = null;
+  let verified = null;
+  let receiptProblem = "receipt_missing";
 
   try {
     const response = await fetchImpl(joinUrl(ctx.baseUrl, "/v1/chat/completions"), {
@@ -179,14 +220,13 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
         stream: true,
         max_tokens: ctx.maxTokens,
         stream_options: { include_usage: true },
+        cache_salt: cacheSalt,
       }),
       signal: controller.signal,
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(
-        `POST /v1/chat/completions failed with HTTP ${response.status}${apiErrorSuffix(text)}`,
-      );
+      throw new HttpError("POST /v1/chat/completions", response.status, text);
     }
     const jobId = response.headers?.get?.("x-ce-job-id")?.trim() || null;
     let sawDone = false;
@@ -308,23 +348,23 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
         );
         const receiptText = await receiptResponse.text();
         if (!receiptResponse.ok) {
-          throw new Error(
-            `GET /v1/exchange/receipts/${jobId} failed with HTTP ${receiptResponse.status}${apiErrorSuffix(receiptText)}`,
-          );
+          throw new HttpError(`GET /v1/exchange/receipts/${jobId}`, receiptResponse.status, receiptText);
         }
+        receiptProblem = "receipt_invalid";
         let bundle;
         try {
           bundle = JSON.parse(receiptText);
         } catch (parseError) {
           throw new Error(`invalid receipt JSON: ${parseError.message}`);
         }
-        const verified = verifyReceiptBundle(keysDocument, bundle, Date.now());
-        if (verified.core.job_id !== jobId) {
+        const checked = verifyReceiptBundle(keysDocument, bundle, Date.now());
+        if (checked.core.job_id !== jobId) {
           throw new VerifyError(
             "job_id_mismatch",
-            `receipt core job_id ${verified.core.job_id} does not match ${jobId}`,
+            `receipt core job_id ${checked.core.job_id} does not match ${jobId}`,
           );
         }
+        verified = checked;
         receipt = "verified";
         costNanos = BigInt(verified.core.charge.buyer_debit_nanos);
         promptTokens = verified.core.usage.prompt_tokens;
@@ -332,8 +372,13 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
           verified.core.usage.visible_output_tokens + verified.core.usage.reasoning_output_tokens;
       } catch (verifyFailure) {
         receipt = "invalid";
-        receiptError =
-          verifyFailure instanceof VerifyError
+        receiptError = cacheSalt
+          ? describeQuietly(
+              verifyFailure,
+              timeoutMs,
+              receiptProblem === "receipt_invalid" ? "the receipt is not valid JSON" : "the receipt request failed",
+            )
+          : verifyFailure instanceof VerifyError
             ? `${verifyFailure.code}: ${verifyFailure.message}`
             : verifyFailure.message;
       }
@@ -352,8 +397,9 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
     ok = true;
   } catch (failure) {
     ok = false;
-    error =
-      failure && failure.name === "AbortError"
+    error = cacheSalt
+      ? describeQuietly(failure, timeoutMs, "the request could not be sent or its answer could not be read")
+      : failure && failure.name === "AbortError"
         ? `timeout after ${timeoutMs} ms`
         : failure instanceof Error
           ? failure.message
@@ -372,7 +418,7 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
   }
   return {
     run: runNumber,
-    prompt,
+    prompt: cacheSalt ? CACHE_PROMPT_LABEL : prompt,
     ok,
     ttftMs,
     totalMs,
@@ -382,12 +428,68 @@ async function runOnce({ ctx, offer, runNumber, prompt, keysDocument, fetchImpl,
     costNanos,
     receipt,
     receiptError,
-    finishReason,
+    finishReason: cacheSalt ? safeCode(finishReason) : finishReason,
     error,
+    usage,
+    verified,
+    receiptProblem,
   };
 }
 
-function buildOfferReport(offer, runs) {
+const OFFER_PRICES = [
+  "input_all_in_micro_usd_per_mtok",
+  "cache_read_all_in_micro_usd_per_mtok",
+  "output_all_in_micro_usd_per_mtok",
+];
+
+/** Whether later requests can be estimated with these prices; the cache-read price is optional. */
+function hasUsablePrices(offer) {
+  const isPrice = (value) => Number.isSafeInteger(value) && value >= 0;
+  return (
+    isPrice(offer?.input_all_in_micro_usd_per_mtok) &&
+    isPrice(offer.output_all_in_micro_usd_per_mtok) &&
+    isPrice(offer.cache_read_all_in_micro_usd_per_mtok ?? 0)
+  );
+}
+
+/**
+ * Send the same long prefix twice with one fresh salt and judge the result. `send(requests, salt)` returns
+ * null when the spend cap has no room for that many requests; the cold one needs room for both. `offer` in
+ * the result carries new prices when they changed during the run.
+ */
+async function runCachePair({ offer, runNumber, maxTokens, send, fetchOffer }) {
+  const cacheSalt = newCacheSalt();
+  const coldRun = await send(2, cacheSalt);
+  if (coldRun === null) return null;
+  const warmRun = coldRun.ok ? await send(1, cacheSalt) : null;
+  const describe = (run) => run && { ...checkRequest(offer, run, maxTokens), inputCharge: inputCharge(run) };
+  const cold = describe(coldRun);
+  const warm = describe(warmRun);
+
+  let currentOffer = offer;
+  const disputed = [
+    [cold, coldRun],
+    [warm, warmRun],
+  ].filter(([request]) => request?.status === "billing_mismatch");
+  if (disputed.length > 0) {
+    const latest = await fetchOffer(offer.offer_id);
+    const usable = hasUsablePrices(latest);
+    if (usable) currentOffer = { ...offer, ...Object.fromEntries(OFFER_PRICES.map((field) => [field, latest[field]])) };
+    for (const [request, run] of disputed) {
+      if (!usable) {
+        request.detail += " (the offer's current prices were not available to rule out a price change)";
+      } else if (checkBilling(latest, run.verified, run.usage, maxTokens).billing !== "mismatch") {
+        request.billing = "not_comparable";
+        request.status = "billing_not_comparable";
+        request.detail = `the offer's prices changed during the run (${request.detail})`;
+      }
+    }
+  }
+  const pair = { run: runNumber, ...judgePair(cold, warm), cold, warm };
+  return { pair, offer: currentOffer };
+}
+
+function buildOfferReport(offer, runs, cachePairs) {
   const okRuns = runs.filter((run) => run.ok);
   const ttfts = okRuns.map((run) => run.ttftMs).filter((value) => typeof value === "number");
   const tps = okRuns.map((run) => run.decodeTps).filter((value) => typeof value === "number");
@@ -414,6 +516,7 @@ function buildOfferReport(offer, runs) {
     receiptsVerified: okRuns.filter((run) => run.receipt === "verified").length,
     runsSent: runs.length,
     runsCompleted: okRuns.length,
+    ...(cachePairs && { cache: summarizeCache(cachePairs) }),
     runs: runs.map((run) => ({
       run: run.run,
       prompt: run.prompt,
@@ -445,11 +548,13 @@ export async function runBenchmark(ctx, options = {}) {
   const now = options.now ?? (() => performance.now());
   const timeoutMs = ctx.timeoutMs ?? 60000;
 
-  const offers = await getJson(
-    fetchImpl,
-    joinUrl(ctx.baseUrl, `/v1/exchange/offers?model=${encodeURIComponent(ctx.model)}`),
-    timeoutMs,
-  );
+  const fetchOffers = () =>
+    getJson(
+      fetchImpl,
+      joinUrl(ctx.baseUrl, `/v1/exchange/offers?model=${encodeURIComponent(ctx.model)}`),
+      timeoutMs,
+    );
+  const offers = await fetchOffers();
   if (!Array.isArray(offers)) {
     throw new Error("unexpected /v1/exchange/offers response: expected a JSON array");
   }
@@ -467,11 +572,31 @@ export async function runBenchmark(ctx, options = {}) {
     throw new Error("unexpected keys response: expected a keys array");
   }
 
+  const fetchOffer = async (offerId) => {
+    try {
+      return (await fetchOffers()).find((candidate) => candidate.offer_id === offerId);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const prompts = ctx.checkCache ? [CACHE_PROMPT] : ctx.prompts;
+  const estimate = (offer, prompt) => {
+    const input = offer.input_all_in_micro_usd_per_mtok;
+    const cacheRead = offer.cache_read_all_in_micro_usd_per_mtok;
+    // A cache read can cost more than ordinary input. An unusable input price must still be refused.
+    const dearer = ctx.checkCache && Number.isInteger(input) && input >= 0 && cacheRead > input;
+    return estimateRunCostNanos(
+      dearer ? { ...offer, input_all_in_micro_usd_per_mtok: cacheRead } : offer,
+      prompt,
+      ctx.maxTokens,
+    );
+  };
   const capNanos = ctx.maxUsdNanos ?? null;
   if (capNanos !== null) {
     // Fail before sending any request if pricing cannot bound the spend.
     for (const offer of targets) {
-      estimateRunCostNanos(offer, ctx.prompts[0] ?? "", ctx.maxTokens);
+      estimate(offer, prompts[0] ?? "");
     }
   }
 
@@ -480,18 +605,23 @@ export async function runBenchmark(ctx, options = {}) {
   let stoppedReason = null;
   const offersReport = [];
 
-  for (const offer of targets) {
+  for (const target of targets) {
+    let offer = target;
     const runs = [];
+    const cachePairs = ctx.checkCache ? [] : null;
     let capReached = false;
-    for (let runIndex = 1; runIndex <= ctx.runs; runIndex += 1) {
-      const prompt = ctx.prompts[(runIndex - 1) % ctx.prompts.length];
+
+    /** Send one request, or return null when `requests` more of them could exceed the cap. */
+    const send = async (runIndex, requests, cacheSalt) => {
+      const prompt = prompts[(runIndex - 1) % prompts.length];
       let estimateNanos = null;
       if (capNanos !== null) {
-        estimateNanos = estimateRunCostNanos(offer, prompt, ctx.maxTokens);
-        if (spentNanos + estimateNanos > capNanos) {
-          stoppedReason = `max-usd cap reached: spent ${formatUsdNanos(spentNanos)} + next estimate ${formatUsdNanos(estimateNanos)} > cap ${formatUsdNanos(capNanos)}`;
+        estimateNanos = estimate(offer, prompt);
+        const needed = estimateNanos * BigInt(requests);
+        if (spentNanos + needed > capNanos) {
+          stoppedReason = `max-usd cap reached: spent ${formatUsdNanos(spentNanos)} + next estimate ${formatUsdNanos(needed)} > cap ${formatUsdNanos(capNanos)}`;
           capReached = true;
-          break;
+          return null;
         }
       }
       const runResult = await runOnce({
@@ -499,6 +629,7 @@ export async function runBenchmark(ctx, options = {}) {
         offer,
         runNumber: runIndex,
         prompt,
+        cacheSalt,
         keysDocument,
         fetchImpl,
         now,
@@ -512,9 +643,28 @@ export async function runBenchmark(ctx, options = {}) {
         // Unverified receipts are accounted at their upfront estimate so the cap stays hard.
         spentNanos += estimateNanos;
       }
+      return runResult;
+    };
+
+    for (let runIndex = 1; runIndex <= ctx.runs && !capReached; runIndex += 1) {
+      if (!ctx.checkCache) {
+        await send(runIndex, 1);
+        continue;
+      }
+      const result = await runCachePair({
+        offer,
+        runNumber: runIndex,
+        maxTokens: ctx.maxTokens,
+        send: (requests, cacheSalt) => send(runIndex, requests, cacheSalt),
+        fetchOffer,
+      });
+      if (result !== null) {
+        cachePairs.push(result.pair);
+        offer = result.offer;
+      }
     }
     if (runs.length > 0) {
-      offersReport.push(buildOfferReport(offer, runs));
+      offersReport.push(buildOfferReport(offer, runs, cachePairs));
     }
     if (capReached) {
       // Skip the blocked offer but keep trying later offers (for example free ones).
@@ -528,7 +678,7 @@ export async function runBenchmark(ctx, options = {}) {
     generatedAt: new Date().toISOString(),
     runsPerOffer: ctx.runs,
     maxTokens: ctx.maxTokens,
-    prompts: ctx.prompts,
+    prompts: ctx.checkCache ? [CACHE_PROMPT_LABEL] : ctx.prompts,
     maxUsd: capNanos === null ? null : formatUsdNanos(capNanos).replace("$", ""),
     offers: offersReport,
     totalCostNanos: totalCostNanos.toString(),

@@ -1,7 +1,8 @@
 import { parseArgs } from "node:util";
 
 import { DEFAULT_BASE_URL, DEFAULT_PROMPTS, parseUsdToNanos, runBenchmark } from "./bench.mjs";
-import { formatReport } from "./format.mjs";
+import { CACHE_STATUSES, isCacheFailure } from "./cache.mjs";
+import { CACHE_COLUMNS, formatReport } from "./format.mjs";
 
 export const VERSION = "0.1.0";
 
@@ -18,13 +19,17 @@ Options:
   --model <id>         Model id to benchmark (required)
   --offer <id>         Benchmark only this offer id (pinned with X-CE-Pin-Offer)
   --free-only          Benchmark only ready offers with is_free=true
-  --runs <n>           Requests per offer (default: 3)
+  --runs <n>           Requests per offer, or cold and warm pairs with --check-cache (default: 3)
   --prompt <text>      Prompt text; repeat to customise the suite (default: 3 short prompts)
   --max-tokens <n>     max_tokens per request (default: 256)
   --max-usd <usd>      Hard spend cap in USD, checked before every request
                        (default: ${DEFAULT_MAX_USD}; free offers cost 0; unverified receipts
                        are charged at their estimate)
   --no-cap             Run without any spend cap (alias: --no-spend-cap)
+  --check-cache        Check prompt caching and its billing: each run sends one long
+                       prompt twice (cold, then warm) with a fresh cache_salt and
+                       compares the receipts with the offer's advertised prices;
+                       cannot be combined with --prompt
   --format <format>    table (default), markdown or json
   --timeout-ms <ms>    Per-request timeout in milliseconds (default: 60000)
   --describe           Print machine-readable JSON describing flags, types, defaults, exit codes and output fields
@@ -40,7 +45,7 @@ The API key is read only from the MALIBU_API_KEY environment variable and is
 never printed or written to the report.
 
 Exit codes: 0 completed (including a clean --max-usd stop), 1 runtime error or
-any failed run / unverified receipt, 2 usage error.`;
+any failed run / unverified receipt / failed cache check, 2 usage error.`;
 
 const FORMATS = new Set(["table", "markdown", "json"]);
 
@@ -55,6 +60,7 @@ const CLI_OPTIONS = {
   "max-usd": { type: "string" },
   "no-cap": { type: "boolean", default: false },
   "no-spend-cap": { type: "boolean", default: false },
+  "check-cache": { type: "boolean", default: false },
   format: { type: "string", default: "table" },
   "timeout-ms": { type: "string", default: "60000" },
   describe: { type: "boolean", default: false },
@@ -74,7 +80,7 @@ export const DESCRIBE = {
   usage: "MALIBU_API_KEY=<key> malibu-bench --model <id> [options]",
   exitCodes: {
     "0": "completed (including a clean --max-usd stop)",
-    "1": "runtime error or any failed run / unverified receipt",
+    "1": "runtime error or any failed run / unverified receipt / failed cache check",
     "2": "usage error",
   },
   environment: [
@@ -124,7 +130,7 @@ export const DESCRIBE = {
       type: "integer",
       required: false,
       default: 3,
-      description: "Requests per offer",
+      description: "Requests per offer, or cold and warm pairs with --check-cache",
     },
     {
       name: "prompt",
@@ -133,6 +139,7 @@ export const DESCRIBE = {
       multiple: true,
       required: false,
       default: DEFAULT_PROMPTS,
+      conflictsWith: ["check-cache"],
       description: "Prompt text; repeat to customise the suite",
     },
     {
@@ -170,6 +177,16 @@ export const DESCRIBE = {
       default: false,
       aliasOf: "no-cap",
       description: "Alias for --no-cap",
+    },
+    {
+      name: "check-cache",
+      flag: "--check-cache",
+      type: "boolean",
+      required: false,
+      default: false,
+      conflictsWith: ["prompt"],
+      description:
+        "Check prompt caching and its billing: each run sends one long prompt twice (cold, then warm) with a fresh cache_salt and compares the receipts with the offer's advertised prices",
     },
     {
       name: "format",
@@ -234,13 +251,18 @@ export const DESCRIBE = {
         name: "offers",
         type: "array<object>",
         description:
-          "Per-offer results: offerId, displayName, providerSlug, modelId, isFree, ttftMsAvg, decodeTpsAvg, totalMsAvg, outputTokens, costUsd, costNanos, receiptsVerified, runsSent, runsCompleted, runs[]",
+          "Per-offer results: offerId, displayName, providerSlug, modelId, isFree, ttftMsAvg, decodeTpsAvg, totalMsAvg, outputTokens, costUsd, costNanos, receiptsVerified, runsSent, runsCompleted, runs[], and cache with --check-cache",
       },
       {
         name: "runs",
         type: "array<object>",
         description:
           "Per-run entries: run, prompt, ok, ttftMs, totalMs, decodeTps, promptTokens, completionTokens, costUsd, costNanos, receipt, receiptError, finishReason, error",
+      },
+      {
+        name: "cache",
+        type: "object",
+        description: `Per-offer entry, only with --check-cache: status (${CACHE_STATUSES.join(", ")}), hitRatio, effectiveInputUsdPerMtok, pairs[] (run, status, detail, cold, warm); cold and warm have promptTokens, cachedTokens, receiptCachedTokens, billing (match, mismatch, not_comparable or null), status, detail, inputCharge (promptTokens, nanos), and warm is null when it was not sent`,
       },
       {
         name: "totalCostNanos",
@@ -263,6 +285,7 @@ export const DESCRIBE = {
       "Cost (USD)",
       "Receipts",
     ],
+    cacheTableColumns: CACHE_COLUMNS,
   },
 };
 
@@ -324,6 +347,10 @@ export function parseCliArgs(argv, env = process.env) {
     capSource = "default";
   }
 
+  const checkCache = values["check-cache"] === true;
+  if (checkCache && values.prompt !== undefined) {
+    throw new Error("--check-cache and --prompt are mutually exclusive");
+  }
   let prompts = DEFAULT_PROMPTS;
   if (Array.isArray(values.prompt) && values.prompt.length > 0) {
     prompts = values.prompt.map((prompt) => prompt.trim());
@@ -357,6 +384,7 @@ export function parseCliArgs(argv, env = process.env) {
       runs,
       prompts,
       maxTokens,
+      checkCache,
       maxUsdNanos,
       capSource,
       format,
@@ -380,6 +408,7 @@ export function capNotice(capSource) {
 function collectProblems(report) {
   let failedRuns = 0;
   let unverifiedReceipts = 0;
+  let failedCacheChecks = 0;
   for (const offer of report.offers) {
     for (const run of offer.runs) {
       if (!run.ok) {
@@ -388,8 +417,9 @@ function collectProblems(report) {
         unverifiedReceipts += 1;
       }
     }
+    failedCacheChecks += (offer.cache?.pairs ?? []).filter((pair) => isCacheFailure(pair.status)).length;
   }
-  return { failedRuns, unverifiedReceipts };
+  return { failedRuns, unverifiedReceipts, failedCacheChecks };
 }
 
 /**
@@ -422,11 +452,12 @@ export async function main(argv, env = process.env) {
   try {
     const report = await runBenchmark(parsed.ctx);
     const output = formatReport(report, parsed.ctx.format);
-    const { failedRuns, unverifiedReceipts } = collectProblems(report);
-    if (failedRuns > 0 || unverifiedReceipts > 0) {
+    const { failedRuns, unverifiedReceipts, failedCacheChecks } = collectProblems(report);
+    if (failedRuns > 0 || unverifiedReceipts > 0 || failedCacheChecks > 0) {
       const parts = [];
       if (failedRuns > 0) parts.push(`${failedRuns} failed run(s)`);
       if (unverifiedReceipts > 0) parts.push(`${unverifiedReceipts} unverified receipt(s)`);
+      if (failedCacheChecks > 0) parts.push(`${failedCacheChecks} failed cache check(s)`);
       return {
         exitCode: 1,
         stdout: output,

@@ -61,6 +61,79 @@ function signEnvelope(schema, payload) {
   };
 }
 
+/** Bid prices behind CACHE_OFFER; awkward on purpose so every rounding step shows. */
+const CACHE_BID = { input: 40333n, cacheRead: 2017n, output: 160007n, feeBps: 500n };
+export const CACHE_OFFER = {
+  ...OFFERS[0],
+  offer_id: "offer-cache",
+  input_all_in_micro_usd_per_mtok: 42350,
+  cache_read_all_in_micro_usd_per_mtok: 2118,
+  output_all_in_micro_usd_per_mtok: 168007,
+};
+export const FREE_CACHE_OFFER = { ...OFFERS[1], cache_read_all_in_micro_usd_per_mtok: 0 };
+
+/** Bills like the exchange: from the bid, each part rounded down and the fee rounded up. */
+export function cacheReceiptPayloads({ jobId, offerId, promptTokens, cachedTokens, outputTokens, bid = CACHE_BID }) {
+  const free = offerId === FREE_CACHE_OFFER.offer_id;
+  const supplier = (tokens, price) => (free ? 0n : (BigInt(tokens) * price) / 1000n);
+  const uncached = promptTokens - cachedTokens;
+  const input = supplier(uncached, bid.input);
+  const cacheRead = supplier(cachedTokens, bid.cacheRead);
+  const output = supplier(outputTokens, bid.output);
+  const raw = input + cacheRead + output;
+  const fee = (raw * bid.feeBps + 9999n) / 10000n;
+  const display = (nanos) => (nanos * (10000n + bid.feeBps)) / 10000n;
+  const shown = display(input) + display(cacheRead) + display(output);
+  const noWrites = { cache_write_short_tokens: 0, cache_write_long_tokens: 0 };
+  return {
+    core: {
+      job_id: jobId,
+      offer_id: offerId,
+      model_id: TEST_MODEL,
+      charge_source: free ? "promo_zero" : "usage_reported_clamped",
+      charge: {
+        funding_source: free ? "PROMO_ZERO" : "BUYER_HOLD",
+        raw_supplier_nanos: Number(raw),
+        buyer_debit_nanos: Number(raw + fee),
+        cap_held_nanos: 0,
+      },
+      split: {
+        input_nanos: Number(input),
+        cache_read_nanos: Number(cacheRead),
+        cache_write_short_nanos: 0,
+        cache_write_long_nanos: 0,
+        output_nanos: Number(output),
+        fixed_fee_nanos: 0,
+      },
+      usage: {
+        prompt_tokens: promptTokens,
+        uncached_input_tokens: uncached,
+        cache_read_tokens: cachedTokens,
+        ...noWrites,
+        visible_output_tokens: outputTokens,
+        reasoning_output_tokens: 0,
+        clamped_uncached_input_tokens: uncached,
+        clamped_cache_read_tokens: cachedTokens,
+        clamped_cache_write_short_tokens: 0,
+        clamped_cache_write_long_tokens: 0,
+        clamped_visible_output_tokens: outputTokens,
+        clamped_reasoning_output_tokens: 0,
+      },
+    },
+    buyerPrice: {
+      input_display_nanos: Number(display(input)),
+      cache_read_display_nanos: Number(display(cacheRead)),
+      cache_write_short_display_nanos: 0,
+      cache_write_long_display_nanos: 0,
+      output_display_nanos: Number(display(output)),
+      fixed_fee_display_nanos: 0,
+      cap_reduction_nanos: 0,
+      fee_rounding_nanos: Number(raw + fee - shown),
+      total_nanos: Number(raw + fee),
+    },
+  };
+}
+
 function buildReceiptBundle(jobId, offerId) {
   const totalNanos = offerId === "offer-free" ? 0 : 237300;
   const inputNanos = offerId === "offer-free" ? 0 : 109200;
@@ -88,6 +161,20 @@ function buildReceiptBundle(jobId, offerId) {
       reasoning_output_tokens: 0,
     },
   };
+  return signBundle(corePayload, {
+    input_display_nanos: inputNanos,
+    cache_read_display_nanos: 0,
+    cache_write_short_display_nanos: 0,
+    cache_write_long_display_nanos: 0,
+    output_display_nanos: outputNanos,
+    fixed_fee_display_nanos: 0,
+    cap_reduction_nanos: 0,
+    fee_rounding_nanos: 0,
+    total_nanos: totalNanos,
+  });
+}
+
+function signBundle(corePayload, buyerPrice) {
   const coreEnv = signEnvelope("ce-receipt-core/v1", corePayload);
   const coreRaw = Buffer.from(coreEnv.raw_jcs_b64, "base64url");
   const coreSha = crypto.createHash("sha256").update(coreRaw).digest("hex");
@@ -97,17 +184,7 @@ function buildReceiptBundle(jobId, offerId) {
     buyer_account_id: "buyer-1",
     buyer_limit_nanos: 5000000,
     authorized_nanos: 5000000,
-    buyer_price: {
-      input_display_nanos: inputNanos,
-      cache_read_display_nanos: 0,
-      cache_write_short_display_nanos: 0,
-      cache_write_long_display_nanos: 0,
-      output_display_nanos: outputNanos,
-      fixed_fee_display_nanos: 0,
-      cap_reduction_nanos: 0,
-      fee_rounding_nanos: 0,
-      total_nanos: totalNanos,
-    },
+    buyer_price: buyerPrice,
   });
   const providerEnv = signEnvelope("ce-receipt-provider/v1", {
     core_sha256: coreSha,
@@ -124,7 +201,14 @@ function writeJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+/**
+ * options.cache turns on a salted prompt cache. It may define `usage(phase, usage)` to change the
+ * streamed usage, `receipt(phase, payloads)` to change what gets signed, and `respond(phase, res, body)`
+ * to answer a chat request itself (return true when it did).
+ */
 export async function startMockExchange(options = {}) {
+  const offers = options.offers ?? OFFERS;
+  const seenSalts = new Set();
   const requests = [];
   const jobs = new Map();
   let jobCounter = 0;
@@ -150,7 +234,7 @@ export async function startMockExchange(options = {}) {
           writeJson(res, 400, { error: { code: "unknown_model", message: "unknown model" } });
           return;
         }
-        writeJson(res, 200, OFFERS);
+        writeJson(res, 200, typeof offers === "function" ? offers() : offers);
         return;
       }
       if (url.pathname === "/v1/exchange/.well-known/keys.json" && req.method === "GET") {
@@ -182,7 +266,32 @@ export async function startMockExchange(options = {}) {
         }
         jobCounter += 1;
         const jobId = `00000000-0000-4000-8000-${String(jobCounter).padStart(12, "0")}`;
-        jobs.set(jobId, pinOffer);
+        let usage = { prompt_tokens: 12, completion_tokens: 4 };
+        let payloads = null;
+        let phase = null;
+        if (options.cache) {
+          const request = JSON.parse(body);
+          phase = seenSalts.has(request.cache_salt) ? "warm" : "cold";
+          seenSalts.add(request.cache_salt);
+          if (options.cache.respond?.(phase, res, request)) return;
+          const promptTokens = 2000;
+          const cachedTokens = phase === "warm" ? 1920 : 0;
+          payloads = cacheReceiptPayloads({
+            jobId,
+            offerId: pinOffer,
+            promptTokens,
+            cachedTokens,
+            outputTokens: 4,
+          });
+          usage = {
+            prompt_tokens: promptTokens,
+            completion_tokens: 4,
+            prompt_tokens_details: { cached_tokens: cachedTokens },
+          };
+          options.cache.receipt?.(phase, payloads);
+          usage = options.cache.usage?.(phase, usage) ?? usage;
+        }
+        jobs.set(jobId, { offerId: pinOffer, payloads });
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
@@ -204,7 +313,7 @@ export async function startMockExchange(options = {}) {
         write({
           id: "c1",
           choices: [],
-          usage: { prompt_tokens: 12, completion_tokens: 4 },
+          usage,
         });
         res.write("data: [DONE]\n\n");
         res.end();
@@ -217,12 +326,18 @@ export async function startMockExchange(options = {}) {
           return;
         }
         const jobId = decodeURIComponent(receiptMatch[1]);
-        const offerId = jobs.get(jobId);
-        if (offerId === undefined) {
+        const job = jobs.get(jobId);
+        if (job === undefined || job.payloads?.withheld) {
           writeJson(res, 404, { error: { code: "not_found", message: "job not found" } });
           return;
         }
-        const bundle = buildReceiptBundle(jobId, offerId);
+        if (options.cache?.rawReceipt) {
+          res.end(options.cache.rawReceipt);
+          return;
+        }
+        const bundle = job.payloads
+          ? signBundle(job.payloads.core, job.payloads.buyerPrice)
+          : buildReceiptBundle(jobId, job.offerId);
         if (tamperReceipt) {
           const sig = bundle.core_env.sig_b64;
           bundle.core_env.sig_b64 = (sig.startsWith("A") ? "B" : "A") + sig.slice(1);
