@@ -60,6 +60,7 @@ async function startBackend(t) {
   const backend = {
     health: 200,
     models: ["model-a"],
+    waiting: 0,
     cacheReport: true,
     cachedTokens: 0,
     failCompletions: 0,
@@ -81,6 +82,10 @@ async function startBackend(t) {
     if (backend.unauthorized) {
       res.statusCode = 401;
       res.end(`bad key ${req.headers.authorization} `.repeat(5));
+      return;
+    }
+    if (req.url === "/metrics") {
+      res.end(`vllm:num_requests_waiting ${backend.waiting}\n`);
       return;
     }
     if (req.url.endsWith("/models")) {
@@ -258,6 +263,36 @@ test("an outage is withdrawn while the exchange is failing, and no old bid comes
 
   env.exchange.down = false;
   await until(() => env.published().length === 2, "the offer is restored");
+});
+
+test("an overloaded offer stays out when its backend recovers from an outage", async (t) => {
+  const env = await setup(t, { pause_above_waiting_requests: 10 });
+  await env.start();
+  await until(() => env.published().length === 2, "both offers are published");
+  env.backend.waiting = 11;
+  await until(() => env.published().length === 1, "the overloaded offer is withdrawn");
+  const reason = () => env.iterations.at(-1).paused.map((offer) => offer.reason).join();
+  assert.equal(reason(), "11 requests waiting (limit 10)");
+
+  env.backend.health = 503;
+  await until(() => /GET/.test(reason()), "the outage is reported");
+  assert.equal(reason(), "GET /health returned HTTP 503", "one reason per offer");
+  env.backend.health = 200;
+  await until(() => /waiting/.test(reason()), "the backend has recovered");
+  assert.deepEqual(env.published(), ["plain"]);
+
+  env.backend.waiting = 8;
+  await until(() => env.published().length === 2, "the offer is restored");
+  env.verify(env.bid("gated"));
+});
+
+test("without a load limit no metrics are read", async (t) => {
+  const env = await setup(t);
+  env.backend.waiting = 1000;
+  await env.start();
+  await until(() => env.published().length === 2, "both offers are published");
+  assert.equal(env.bid("gated").capacity.max_concurrent_streams, 32);
+  assert.equal(env.backend.count("/metrics"), 0);
 });
 
 test("recovery does not wait for the next pricing interval", async (t) => {

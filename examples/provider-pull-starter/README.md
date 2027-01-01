@@ -22,6 +22,7 @@ src/bid.mjs                  ce-bid/v1 validation, signing, offline verification
 src/pricing.mjs              Floor-safe quote math + auto-pricing loop + atomic manifest writer
 src/backend-health.mjs       Backend preflight and health gate (withdraws and restores offers)
 src/refresh.mjs              Rate-limited exchange refresh (pull/refresh)
+src/backend-load.mjs         Load check: vLLM / SGLang metrics to capacity or pause
 src/drain.mjs                Withdraw all offers on shutdown (empty manifest + optional refresh)
 src/manifest-server.mjs      Minimal HTTPS/HTTP manifest server (/offers.json, /healthz)
 src/cli.mjs                  generate-key, serve, price, verify-bid, verify-vectors
@@ -165,7 +166,7 @@ Add a `backend` section to an offer, and `price` publishes that offer only while
 - **Start**: an offer stays out of the manifest until its first checks pass. Other offers are published at once.
 - **Outage**: the first failed check removes the offer from the manifest immediately, even while exchange requests are failing. The other bids stay as signed.
 - **Recovery**: the first passed check triggers a pricing iteration, which publishes the offer with a new bid and a higher `revision`. `seq_epoch` does not change.
-- A slow or hung backend does not delay the other offers. The exception is `--once`: it waits for all checks, up to about 3 minutes with a hung cache-report check, then publishes the offers that passed.
+- These checks do not delay the other offers when a backend is slow or hangs (a [load limit](#load-aware-quoting) can, by up to 5 s). The exception is `--once`: it waits for all checks, up to about 3 minutes with a hung cache-report check, then publishes the offers that passed.
 - `price` prints the reason for each pause: `- myorg:model-a-spot paused: GET /health returned HTTP 503`.
 - Offers with the same `backend` section and `served_model` share their checks.
 
@@ -176,6 +177,46 @@ The checks use `tools/malibu-probe` from this repository. If you copy the starte
 ### Exchange refresh
 
 The exchange polls the manifest about every 30 seconds. To ask for an immediate poll when an offer is withdrawn or restored, and on shutdown, set `exchange.refresh_token_env` to the **name** of an environment variable that holds your provider token. `price` then calls `POST /v1/control/providers/pull/refresh`, at most once per 10 s. Changes inside that window share one call at the end of it. If a call fails, the scheduled poll still picks up the manifest. `price --once` sends no refresh.
+
+### Load-aware quoting
+
+Add a limit to the offer's `backend` section and each iteration reads your vLLM or SGLang server's Prometheus metrics before it signs. The offer then advertises less capacity as the server fills up, leaves the manifest when the server is overloaded, and comes back once the load has dropped. This applies to every `supply_class`. Prices are not affected, and offers without a limit are published at full capacity. The [health and model checks](#withdraw-offers-while-their-backend-is-down) still apply.
+
+```json
+{
+  "backend": {
+    "engine": "vllm",
+    "base_url": "https://backend.example.invalid",
+    "metrics_path": "/metrics",
+    "pause_above_waiting_requests": 16,
+    "pause_above_kv_cache_pct": 95
+  }
+}
+```
+
+Set one or both limits. With both, the one closest to its limit decides:
+
+| Load | Offer |
+| --- | --- |
+| up to 80% of the limit | Published with the configured `capacity.max_concurrent_streams`. |
+| 80% to 100% | Published with fewer streams: all of them at 80%, half at 90%, 1 at 100%. `max_tps` stays as configured. |
+| above the limit | Paused: left out of the manifest until load is back at 80% or lower, so that it does not flap around the limit. |
+
+For example, with a limit of 16 waiting requests the offer pauses at 17 and resumes at 12. A limit of 0 pauses as soon as a request waits and resumes as soon as none does.
+
+| `engine` | `pause_above_waiting_requests` | `pause_above_kv_cache_pct` |
+| --- | --- | --- |
+| `vllm` | `vllm:num_requests_waiting` | `vllm:kv_cache_usage_perc`, or `vllm:gpu_cache_usage_perc` where present (up to vLLM 0.10.2) |
+| `sglang` | `sglang:num_queue_reqs` | `sglang:token_usage` |
+
+- **SGLang serves metrics only when it runs with `--enable-metrics`.** vLLM serves them unless it runs with `--disable-log-stats`.
+- **Use vLLM 0.11.1 or later.** Some older versions can keep reporting an old value, which can leave an offer paused.
+- **Metrics that cannot be read pause the offer**, because its load is unknown: a connection error, a non-2xx status or redirect, a missing metric, or no answer within 5 s. The next successful read decides again as if the failed one had not happened. A stalled server delays the whole manifest update by up to 5 s.
+- `price` sends no credentials to the metrics endpoint. vLLM and SGLang serve `/metrics` without a key even when they run with `--api-key`; a proxy in front of them must allow it too.
+- A server that exposes several series, such as data-parallel engines, is judged by its **busiest** one.
+- `price` prints what it did, for example `- myorg:model-a-spot paused: 17 requests waiting (limit 16)`.
+- A restart forgets which offers were paused, and so does each `--once` run: between 80% and 100% they publish with fewer streams.
+- An iteration that fails on an exchange request keeps the old manifest, so an offer that became overloaded at the same time stays listed until an iteration succeeds or the bid expires (`valid_for_ms`).
 
 ### Graceful shutdown
 
@@ -218,6 +259,9 @@ The template contains **placeholder values only** — no real keys, no real endp
 | | `backend.api_key_env` (optional) | Name of the environment variable holding the backend API key, sent as a bearer token. Use `https` unless the backend is on a private network. `price` refuses to start if it is named but unset or malformed. |
 | | `backend.health_path` (optional) | Health endpoint. Default `/health` for `vllm` and `sglang`; `openai` has none and relies on the model check. |
 | | `backend.require_cache_report` (optional) | Also require the cache-report check (default `false`). |
+| | `backend.metrics_path` (optional) | Prometheus endpoint below the server root (default `/metrics`). |
+| | `backend.pause_above_waiting_requests` (optional) | Pause while more requests than this are queued. `vllm` and `sglang` only. |
+| | `backend.pause_above_kv_cache_pct` (optional) | Pause while the KV cache is fuller than this (1–99 percent). `vllm` and `sglang` only. |
 
 Relative paths in `config.json` resolve relative to the config file directory.
 
@@ -259,6 +303,7 @@ All tests are offline (local mock exchange, zero live API calls):
 - graceful shutdown: empty manifest even when stopped mid-request, refresh ordering, rejected refresh, drain wait, closed stdout, second signal (signal tests are skipped on Windows);
 - backend health gate: failed preflight, outage and recovery, failing exchange, hung backend, cache-report schedule, leftover manifest, key redaction, prompt stop;
 - exchange refresh: rate limit, trailing call, rejected call;
+- load-aware quoting: scale-down, pause, resume and hysteresis for vLLM and SGLang, unreadable or stalled metrics;
 - `price --once` and `verify-bid` and `verify-vectors` CLI flows and generated-key checks;
 - manifest server `503` before first manifest, `200` with fresh valid signed offers, `/healthz`, `404`/`405`, and TLS-required failures;
 - `config.example.json` placeholder-only checks.

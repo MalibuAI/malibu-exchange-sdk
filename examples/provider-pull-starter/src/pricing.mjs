@@ -3,11 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { checkBackendLoads, scaleCapacity } from "./backend-load.mjs";
 import { BID_SCHEMA, signBid, verifySignedBid } from "./bid.mjs";
 import { isPlainObject, isSafeUint } from "./jcs.mjs";
 import { loadSigningKey, publicKeyB64FromPrivateKey } from "./keys.mjs";
 
 const REQUEST_TIMEOUT_MS = 10000;
+const BACKEND_TIMEOUT_MS = 5000;
 
 /** fetch with a deadline that covers the headers and the body, on top of any caller signal. */
 export function fetchWithTimeout(timeoutMs) {
@@ -26,6 +28,7 @@ export function createPricingState() {
   return {
     sessionNonce: crypto.randomBytes(16).toString("hex"),
     revisionByOffer: new Map(),
+    overloadedOffers: new Set(),
   };
 }
 
@@ -157,7 +160,8 @@ function demandCeilingFor(targets, modelId) {
 /**
  * One pricing iteration: poll standing-demand and live offers for each
  * configured model, compute floor-safe quotes, sign ce-bid/v1 bids and
- * atomically write the manifest file. Returns a summary of the quotes.
+ * atomically write the manifest file. Offers whose backend is overloaded are
+ * left out. Returns a summary of the quotes.
  * `publish` can replace the manifest write; it returns the offers it left out.
  */
 export async function priceOnce(input) {
@@ -168,6 +172,7 @@ export async function priceOnce(input) {
     state,
     requestTimeoutMs = REQUEST_TIMEOUT_MS,
     fetchImpl = globalThis.fetch && fetchWithTimeout(requestTimeoutMs),
+    backendTimeoutMs = BACKEND_TIMEOUT_MS,
     now = () => Date.now(),
     signal,
     publish = (bids) => {
@@ -179,7 +184,19 @@ export async function priceOnce(input) {
     throw new Error("fetch is not available; Node.js 20+ is required");
   }
   const baseUrl = config.exchange.base_url.replace(/\/+$/, "");
-  const demandDoc = await getJson(fetchImpl, `${baseUrl}/v1/exchange/standing-demand`, signal);
+  const sessionState = state ?? createPricingState();
+  const loadCheck = checkBackendLoads(
+    config.offers,
+    sessionState.overloadedOffers,
+    fetchWithTimeout(backendTimeoutMs),
+    signal,
+  );
+  // Settle the load check even if this request fails: it must not change overloadedOffers during the next iteration.
+  const demandDoc = await getJson(fetchImpl, `${baseUrl}/v1/exchange/standing-demand`, signal).finally(
+    () => loadCheck,
+  );
+  const loads = await loadCheck;
+  signal?.throwIfAborted();
   if (!isPlainObject(demandDoc) || !Array.isArray(demandDoc.targets)) {
     throw new Error("unexpected /v1/exchange/standing-demand response");
   }
@@ -191,10 +208,15 @@ export async function priceOnce(input) {
   const offersCache = new Map();
   const signedBids = [];
   const summary = [];
+  const overloaded = [];
   const issuedAtMs = now();
-  const sessionState = state ?? createPricingState();
 
   for (const offer of config.offers) {
+    const load = loads.get(offer.offer_id);
+    if (load?.pauseReason) {
+      overloaded.push({ offer_id: offer.offer_id, reason: load.pauseReason });
+      continue;
+    }
     if (!offersCache.has(offer.model_id)) {
       const liveOffers = await getJson(
         fetchImpl,
@@ -248,6 +270,13 @@ export async function priceOnce(input) {
       });
     }
 
+    const capacity = load ? scaleCapacity(offer.capacity, load.scale) : offer.capacity;
+    if (capacity.max_concurrent_streams < offer.capacity.max_concurrent_streams) {
+      quote.notes.push(
+        `max_concurrent_streams lowered from ${offer.capacity.max_concurrent_streams} to ${capacity.max_concurrent_streams}: ${load.detail}`,
+      );
+    }
+
     // The exchange keeps a per-offer (seq_epoch, revision) high-water mark and rejects a
     // lower revision for the same seq_epoch, so derive revision from the clock in
     // microseconds: it keeps increasing across process restarts.
@@ -289,7 +318,7 @@ export async function priceOnce(input) {
       data_collection: offer.data_collection,
       firm_cap_enforced: offer.firm_cap_enforced,
       service_class: offer.service_class,
-      capacity: offer.capacity,
+      capacity,
       promo: offer.promo ?? null,
     };
     const signed = signBid(privateKey, config.provider.kid, unsigned);
@@ -317,7 +346,10 @@ export async function priceOnce(input) {
     });
   }
 
-  const paused = publish(signedBids);
+  // A backend that is down also has no readable metrics: report only why the gate holds it back.
+  const heldBack = publish(signedBids);
+  const heldBackIds = new Set(heldBack.map((offer) => offer.offer_id));
+  const paused = [...heldBack, ...overloaded.filter((offer) => !heldBackIds.has(offer.offer_id))];
   const pausedIds = new Set(paused.map((offer) => offer.offer_id));
   const offers = summary.filter((offer) => !pausedIds.has(offer.offer_id));
 

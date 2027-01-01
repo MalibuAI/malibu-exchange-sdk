@@ -71,7 +71,16 @@ function requireHttpUrl(obj, key, path) {
 function validateBackend(backend, path) {
   rejectUnknownKeys(
     backend,
-    new Set(["engine", "base_url", "api_key_env", "health_path", "require_cache_report"]),
+    new Set([
+      "engine",
+      "base_url",
+      "api_key_env",
+      "health_path",
+      "require_cache_report",
+      "metrics_path",
+      "pause_above_waiting_requests",
+      "pause_above_kv_cache_pct",
+    ]),
     path,
   );
   if (!["vllm", "sglang", "openai"].includes(backend.engine)) {
@@ -94,6 +103,16 @@ function validateBackend(backend, path) {
   }
   if (backend.require_cache_report !== undefined) {
     requireBool(backend, "require_cache_report", path);
+  }
+  if (backend.metrics_path !== undefined && !/^\/[^?#\s]*$/.test(backend.metrics_path)) {
+    fail(`${path}.metrics_path`, 'must start with "/" and not contain a query, a fragment or whitespace');
+  }
+  const hasWaiting = backend.pause_above_waiting_requests !== undefined;
+  const hasKvCache = backend.pause_above_kv_cache_pct !== undefined;
+  if (hasWaiting) requireUint(backend, "pause_above_waiting_requests", path);
+  if (hasKvCache) requireUint(backend, "pause_above_kv_cache_pct", path, { min: 1, max: 99 });
+  if ((hasWaiting || hasKvCache) && backend.engine === "openai") {
+    fail(path, "can set pause_above_waiting_requests and pause_above_kv_cache_pct only for vllm and sglang");
   }
 }
 

@@ -1073,6 +1073,329 @@ test("a second signal skips the drain wait", signalTest, async (t) => {
   assert.deepEqual(readBids(proc.manifestPath), []);
 });
 
+async function startMockBackend(t) {
+  const backend = { status: 200, model: makeOfferConfig().served_model, metrics: "", delayMs: 0, stall: null, paths: [], onRequest: () => {} };
+  const server = http.createServer((req, res) => {
+    backend.paths.push(req.url);
+    backend.onRequest();
+    if (backend.status === "refused") {
+      req.socket.destroy();
+      return;
+    }
+    if (backend.stall) {
+      if (backend.stall === "body") res.write("vllm:");
+      return;
+    }
+    res.statusCode = req.url === "/login" ? 200 : backend.status;
+    if (res.statusCode === 302) res.setHeader("Location", "/login");
+    const metrics = req.url === "/v1/models" ? JSON.stringify({ data: [{ id: backend.model }] }) : backend.metrics;
+    setTimeout(() => res.end(metrics), backend.delayMs);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  backend.url = `http://127.0.0.1:${server.address().port}`;
+  return backend;
+}
+
+/** Offer "gated" watches the mock backend; offer "plain" has no backend section. */
+async function startGatedOffers(t, backendConfig = { engine: "vllm", pause_above_waiting_requests: 10 }) {
+  const mock = await startMockExchange();
+  t.after(() => mock.close());
+  const backend = await startMockBackend(t);
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { keyPath, publicKeyB64 } = writeTestKey(dir);
+  const manifestPath = path.join(dir, "offers.json");
+  const config = makeConfig(mock.baseUrl, keyPath, manifestPath, {
+    offers: [
+      makeOfferConfig({ offer_id: "myorg:gated", backend: { base_url: backend.url, ...backendConfig } }),
+      makeOfferConfig({ offer_id: "myorg:plain" }),
+    ],
+  });
+  const input = {
+    config,
+    signingKeyPath: keyPath,
+    manifestPath,
+    state: createPricingState(),
+    backendTimeoutMs: 200,
+  };
+  const published = () => readBids(manifestPath).map((bid) => bid.offer_id);
+  /** Streams offered by "gated" after one iteration, or null while it is paused. */
+  const streamsAfter = async (metrics) => {
+    backend.metrics = metrics;
+    await priceOnce(input);
+    const gated = readBids(manifestPath).find((bid) => bid.offer_id === "myorg:gated");
+    return gated ? gated.capacity.max_concurrent_streams : null;
+  };
+  return { backend, config, input, manifestPath, publicKeyB64, published, streamsAfter };
+}
+
+const waitingMetrics = (count) => `vllm:num_requests_waiting{engine="0",model_name="m"} ${count}.0\n`;
+
+// Each limit is 10 waiting requests or 50% KV cache, so `load` 1 is exactly at the limit.
+const loadCases = [
+  {
+    name: "vLLM waiting requests, busiest engine",
+    backend: { engine: "vllm", pause_above_waiting_requests: 10 },
+    metrics: (load) => `# HELP vllm:num_requests_waiting Number of requests waiting to be processed.
+# TYPE vllm:num_requests_waiting gauge
+vllm:num_requests_running{engine="0",model_name="m"} 99.0
+vllm:num_requests_waiting{engine="0",model_name="m"} 1.0
+vllm:num_requests_waiting{engine="1",model_name="m"} ${load * 10}
+vllm:num_requests_waiting_by_reason{engine="0",model_name="m",reason="capacity"} 99.0
+`,
+  },
+  {
+    name: "vLLM KV cache",
+    backend: { engine: "vllm", pause_above_kv_cache_pct: 50 },
+    metrics: (load) => `vllm:kv_cache_usage_perc{engine="0",model_name="odd} 99.0"} ${load * 0.5}\n`,
+  },
+  {
+    name: "vLLM KV cache in 0.9.2 to 0.10.2, with a stale API server process",
+    backend: { engine: "vllm", pause_above_kv_cache_pct: 50 },
+    metrics: (load) => `vllm:gpu_cache_usage_perc{engine="0",model_name="m"} ${load * 0.5}
+vllm:kv_cache_usage_perc{engine="0",model_name="m",pid="11"} 0.0
+vllm:kv_cache_usage_perc{engine="0",model_name="m",pid="12"} 0.99
+`,
+  },
+  {
+    name: "SGLang queue with priority scheduling",
+    backend: { engine: "sglang", pause_above_waiting_requests: 10 },
+    metrics: (load) => `sglang:num_running_reqs{engine_type="unified",priority=""} 99.0
+sglang:num_queue_reqs{engine_type="unified",priority=""} ${load * 10}
+sglang:num_queue_reqs{engine_type="unified",priority="1"} ${load * 5}
+sglang:num_queue_reqs{engine_type="unified",priority="2"} ${load * 5}
+`,
+  },
+  {
+    name: "SGLang KV cache",
+    backend: { engine: "sglang", pause_above_kv_cache_pct: 50 },
+    metrics: (load) => `sglang:token_usage{engine_type="unified"} ${load * 0.5}\n`,
+  },
+  {
+    name: "the worse of two thresholds",
+    backend: { engine: "vllm", pause_above_waiting_requests: 10, pause_above_kv_cache_pct: 50 },
+    metrics: (load) => `vllm:num_requests_waiting 1.0\nvllm:kv_cache_usage_perc ${load * 0.5}\n`,
+  },
+];
+for (const { name, backend: backendConfig, metrics } of loadCases) {
+  test(`load scales an offer down, pauses it and resumes it: ${name}`, async (t) => {
+    const { published, streamsAfter } = await startGatedOffers(t, backendConfig);
+    const seen = [];
+    for (const load of [0, 0.8, 0.9, 1, 1.1, 1, 0.9, 0.8, 0.9]) {
+      seen.push(await streamsAfter(metrics(load)));
+      assert.ok(published().includes("myorg:plain"));
+    }
+    // 32 streams are configured. The offer is paused from 1.1 until load is back at 0.8.
+    assert.equal(seen[2] >= 15 && seen[2] <= 16, true, `half capacity at load 0.9, got ${seen[2]}`);
+    assert.deepEqual(seen.toSpliced(2, 1).toSpliced(-1, 1), [32, 32, 1, null, null, null, 32]);
+    assert.equal(seen.at(-1), seen[2]);
+  });
+}
+
+test("load that hovers around the limit does not flap the offer", async (t) => {
+  const { streamsAfter } = await startGatedOffers(t);
+  const seen = [];
+  for (const waiting of [11, 9, 11, 9, 11, 9, 8]) seen.push(await streamsAfter(waitingMetrics(waiting)));
+  assert.deepEqual(seen, [null, null, null, null, null, null, 32]);
+});
+
+test("a limit of 0 pauses while anything waits", async (t) => {
+  const { streamsAfter } = await startGatedOffers(t, { engine: "vllm", pause_above_waiting_requests: 0 });
+  assert.equal(await streamsAfter(waitingMetrics(0)), 32);
+  assert.equal(await streamsAfter(waitingMetrics(1)), null);
+  assert.equal(await streamsAfter(waitingMetrics(0)), 32);
+});
+
+test("a scaled bid verifies and only max_concurrent_streams changes", async (t) => {
+  const { config, input, manifestPath, publicKeyB64, streamsAfter } = await startGatedOffers(t);
+  const configured = structuredClone(config);
+  await streamsAfter(waitingMetrics(0));
+  const [before] = readBids(manifestPath);
+  assert.equal(await streamsAfter(waitingMetrics(9)), 16);
+  const [scaled] = readBids(manifestPath);
+  verifySignedBid({ kid: config.provider.kid, purpose: "bid", pubkey_b64: publicKeyB64 }, scaled, Date.now());
+  assert.ok(!("backend" in scaled), "backend settings must stay out of the signed bid");
+  assert.deepEqual(scaled.capacity, { max_concurrent_streams: 16, max_tps: 3840 });
+  assert.deepEqual(scaled.pricing, before.pricing);
+  assert.ok(scaled.revision > before.revision);
+  assert.equal(scaled.seq_epoch, before.seq_epoch);
+  assert.deepEqual(config, configured);
+  const { offers } = await priceOnce(input);
+  assert.match(offers[0].notes.at(-1), /lowered from 32 to 16: 9 requests waiting \(limit 10\)/);
+});
+
+test("scaled offers keep the floor and promo rules, and a revision that rises across a pause", async (t) => {
+  const { config, manifestPath, streamsAfter } = await startGatedOffers(t);
+  config.offers[1] = makeOfferConfig({
+    offer_id: "myorg:promo",
+    supply_class: "promo",
+    capacity: { max_concurrent_streams: 0, max_tps: 0 },
+    backend: config.offers[0].backend,
+  });
+  config.offers[0].floors = { min_input: 60000, min_cache_read: 60000, min_output: 60000 };
+  assert.equal(await streamsAfter(waitingMetrics(9)), 16);
+  const [spot, promo] = readBids(manifestPath);
+  assert.equal(spot.pricing.input_micro_usd_per_mtok, 60000);
+  assert.equal(spot.pricing.output_micro_usd_per_mtok, 60000);
+  assert.ok(Object.values(promo.pricing).every((value) => value === 0));
+  assert.equal(promo.capacity.max_concurrent_streams, 0, "scaling must not raise a configured 0");
+  assert.equal(await streamsAfter(waitingMetrics(11)), null);
+  assert.equal(await streamsAfter(waitingMetrics(0)), 32);
+  assert.ok(readBids(manifestPath)[0].revision > spot.revision);
+});
+
+test("metrics that cannot be read pause the offer and say why", async (t) => {
+  const { backend, input, published } = await startGatedOffers(t, {
+    engine: "sglang",
+    pause_above_waiting_requests: 10,
+  });
+  for (const [status, metrics, reason] of [
+    ["refused", "", /GET \/metrics failed/],
+    [302, "", /GET \/metrics returned HTTP 302/],
+    [404, "", /HTTP 404.*engine.*--enable-metrics/],
+    [200, "", /num_queue_reqs.*engine.*--enable-metrics/],
+    [200, waitingMetrics(0), /num_queue_reqs/],
+    [200, "sglang:num_queue_reqs NaN\n", /num_queue_reqs/],
+  ]) {
+    Object.assign(backend, { status, metrics });
+    const { paused } = await priceOnce(input);
+    assert.deepEqual(published(), ["myorg:plain"]);
+    assert.equal(paused.length, 1);
+    assert.equal(paused[0].offer_id, "myorg:gated");
+    assert.match(paused[0].reason, reason);
+  }
+});
+
+test("one failed read neither holds back a published offer nor releases a paused one", async (t) => {
+  const { backend, streamsAfter } = await startGatedOffers(t);
+  const failOnce = async () => {
+    backend.status = 503;
+    assert.equal(await streamsAfter(""), null);
+    backend.status = 200;
+  };
+  assert.equal(await streamsAfter(waitingMetrics(9)), 16);
+  await failOnce();
+  assert.equal(await streamsAfter(waitingMetrics(9)), 16);
+  assert.equal(await streamsAfter(waitingMetrics(11)), null);
+  await failOnce();
+  assert.equal(await streamsAfter(waitingMetrics(9)), null);
+});
+
+test("a slow read from a failed iteration cannot undo a later pause", async (t) => {
+  const { backend, input, streamsAfter } = await startGatedOffers(t);
+  Object.assign(backend, { metrics: waitingMetrics(0), delayMs: 100 });
+  const reading = new Promise((resolve) => {
+    backend.onRequest = resolve;
+  });
+  const fetchImpl = async () => {
+    await reading;
+    throw new Error("exchange down");
+  };
+  await assert.rejects(priceOnce({ ...input, fetchImpl }), /exchange down/);
+  backend.delayMs = 0;
+  assert.equal(await streamsAfter(waitingMetrics(20)), null);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(await streamsAfter(waitingMetrics(9)), null);
+});
+
+test("metrics_path is joined to the server root and read once for all its offers", async (t) => {
+  const { backend, config, input } = await startGatedOffers(t);
+  backend.metrics = waitingMetrics(9);
+  config.offers[0].backend.metrics_path = "/proxy/metrics";
+  config.offers[0].backend.base_url += "/";
+  config.offers[1].backend = {
+    ...config.offers[0].backend,
+    base_url: backend.url,
+    pause_above_waiting_requests: 5,
+  };
+  const { offers, paused } = await priceOnce(input);
+  assert.deepEqual(backend.paths, ["/proxy/metrics"]);
+  assert.deepEqual(offers.map((offer) => offer.offer_id), ["myorg:gated"]);
+  assert.deepEqual(paused, [{ offer_id: "myorg:plain", reason: "9 requests waiting (limit 5)" }]);
+});
+
+for (const stall of ["headers", "body"]) {
+  test(`metrics that stall on the ${stall} pause only their own offer`, { timeout: 5000 }, async (t) => {
+    const { backend, input, published } = await startGatedOffers(t);
+    backend.stall = stall;
+    const startedAt = performance.now();
+    const { paused } = await priceOnce(input);
+    assert.ok(performance.now() - startedAt < 2000);
+    assert.deepEqual(published(), ["myorg:plain"]);
+    assert.equal(paused.length, 1);
+  });
+}
+
+test("stopping during a stalled metrics read ends the loop at once", { timeout: 5000 }, async (t) => {
+  const { backend, config, input, manifestPath } = await startGatedOffers(t);
+  config.offers.pop();
+  backend.stall = "headers";
+  const reading = new Promise((resolve) => {
+    backend.onRequest = resolve;
+  });
+  const stop = new AbortController();
+  const errors = [];
+  const loop = runPricingLoop(
+    { ...input, backendTimeoutMs: 60000 },
+    { signal: stop.signal, onError: (error) => errors.push(error) },
+  );
+  await reading;
+  // Let the exchange request finish, so that only the metrics read is left to stop.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  stop.abort();
+  await loop;
+  assert.deepEqual(errors, []);
+  assert.ok(!fs.existsSync(manifestPath), "a stopped read must not publish");
+});
+
+test("price --once prints scaled and paused offers", async (t) => {
+  const { backend, config } = await startGatedOffers(t);
+  config.offers[1].backend = { ...config.offers[0].backend, pause_above_waiting_requests: 5 };
+  backend.metrics = waitingMetrics(9);
+  const configPath = path.join(path.dirname(config.provider.manifest_path), "config.json");
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  const child = spawn(process.execPath, [
+    path.resolve(here, "../bin/provider-pull-starter.mjs"),
+    "price",
+    "--once",
+    "--config",
+    configPath,
+  ]);
+  let stdout = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  assert.deepEqual(await once(child, "close"), [0, null]);
+  assert.match(stdout, /^- myorg:gated revision=.*\n(  note: .*\n)*  note: max_concurrent_streams lowered from 32 to 16/m);
+  assert.match(stdout, /^- myorg:plain paused: 9 requests waiting \(limit 5\)/m);
+});
+
+test("load limits are validated", () => {
+  const configWith = (backend) =>
+    makeConfig("http://127.0.0.1:1", "key.pem", "offers.json", { offers: [makeOfferConfig({ backend })] });
+  const readme = fs.readFileSync(path.resolve(here, "../README.md"), "utf8");
+  const example = readme.match(/```json\s+(\{\s+"backend"[^`]+"pause_above[^`]+)```/)[1];
+  assert.doesNotThrow(() => configWith(JSON.parse(example).backend));
+  const valid = { engine: "sglang", base_url: "http://127.0.0.1:8000", pause_above_waiting_requests: 0 };
+  assert.doesNotThrow(() => configWith(valid));
+  for (const [override, message] of [
+    [{ metrics_path: "metrics" }, /backend\.metrics_path/],
+    [{ metrics_path: "/metrics?token=hunter2" }, /backend\.metrics_path/],
+    [{ engine: "openai" }, /backend can set pause_above_.* only for vllm and sglang/],
+    [{ pause_above_waiting_requests: -1 }, /backend\.pause_above_waiting_requests/],
+    [{ pause_above_kv_cache_pct: 0 }, /backend\.pause_above_kv_cache_pct/],
+    [{ pause_above_kv_cache_pct: 100 }, /backend\.pause_above_kv_cache_pct/],
+    [{ pause_above_waiting: 5 }, /backend\.pause_above_waiting is not a recognised setting/],
+  ]) {
+    assert.throws(
+      () => configWith({ ...valid, ...override }),
+      (error) => message.test(error.message) && !error.message.includes("hunter2"),
+    );
+  }
+});
+
 test("verify-vectors CLI verifies the golden vectors", async () => {
   const result = await main(["verify-vectors"]);
   assert.equal(result.exitCode, 0, result.stderr);
