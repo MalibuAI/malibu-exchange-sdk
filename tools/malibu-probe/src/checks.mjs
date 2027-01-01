@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 
+import { cutOffNote, readAnthropicStream, usageProblem } from "./anthropic-stream.mjs";
 import { describeError, readSse, requestJson, timeoutSignal } from "./http.mjs";
 
 /** Tiny inline 1x1 red PNG used by the optional --vision check. */
@@ -60,7 +61,8 @@ function authHeaders(apiKey, extra = {}) {
 }
 
 function httpFailure(response) {
-  const body = response.text ? snippet(response.text, 100) : "";
+  // Not clipped here: formatReport clips after it redacts the key, which this body may echo.
+  const body = response.text ? response.text.trim() : "";
   return `HTTP ${response.status}${body ? `: ${body}` : ""}`;
 }
 
@@ -655,23 +657,38 @@ async function checkVision(ctx) {
   });
 }
 
+function anthropicHeaders(ctx, accept = "application/json") {
+  const headers = {
+    Accept: accept,
+    "Content-Type": "application/json",
+    "anthropic-version": "2023-06-01",
+  };
+  if (ctx.anthropicAuth === "x-api-key" || ctx.anthropicAuth === "both") {
+    headers["x-api-key"] = ctx.apiKey;
+  }
+  if (ctx.anthropicAuth === "bearer" || ctx.anthropicAuth === "both") {
+    headers.Authorization = `Bearer ${ctx.apiKey}`;
+  }
+  return headers;
+}
+
+/** What is wrong with a non-streaming message apart from its content, or null. */
+function messageProblem(body) {
+  if (body.type !== "message") return `unexpected type ${JSON.stringify(body.type)}`;
+  if (body.role !== "assistant") return `unexpected role ${JSON.stringify(body.role)}`;
+  const { usage } = body;
+  if (!isPlainObject(usage) || typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") {
+    return "usage is missing input_tokens or output_tokens";
+  }
+  return usageProblem(usage);
+}
+
 async function checkAnthropic(ctx) {
   return guarded("anthropic.messages", ctx.timeoutMs, async () => {
-    const headers = {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "anthropic-version": "2023-06-01",
-    };
-    if (ctx.anthropicAuth === "x-api-key" || ctx.anthropicAuth === "both") {
-      headers["x-api-key"] = ctx.apiKey;
-    }
-    if (ctx.anthropicAuth === "bearer" || ctx.anthropicAuth === "both") {
-      headers.Authorization = `Bearer ${ctx.apiKey}`;
-    }
     const response = await requestJson({
       url: `${ctx.rootUrl}/messages`,
       method: "POST",
-      headers,
+      headers: anthropicHeaders(ctx),
       timeoutMs: ctx.timeoutMs,
       body: {
         model: ctx.model,
@@ -686,26 +703,17 @@ async function checkAnthropic(ctx) {
       return fail("anthropic.messages", "response is not a JSON object");
     }
     const body = response.json;
-    if (body.type !== "message") {
-      return fail("anthropic.messages", `unexpected type ${JSON.stringify(body.type)}`);
+    const problem = messageProblem(body);
+    if (problem) {
+      return fail("anthropic.messages", problem);
     }
-    if (body.role !== "assistant") {
-      return fail("anthropic.messages", `unexpected role ${JSON.stringify(body.role)}`);
-    }
+    const { usage } = body;
     const blocks = Array.isArray(body.content) ? body.content : [];
     const textBlock = blocks.find(
       (block) => isPlainObject(block) && block.type === "text" && typeof block.text === "string" && block.text.trim(),
     );
     if (!textBlock) {
-      return fail("anthropic.messages", "content has no non-empty text block");
-    }
-    const usage = isPlainObject(body.usage) ? body.usage : undefined;
-    if (
-      !usage ||
-      typeof usage.input_tokens !== "number" ||
-      typeof usage.output_tokens !== "number"
-    ) {
-      return fail("anthropic.messages", "usage is missing input_tokens or output_tokens");
+      return fail("anthropic.messages", `content has no non-empty text block${cutOffNote(body.stop_reason)}`);
     }
     const tokPerSec =
       usage.output_tokens > 0 && response.ms > 0 ? usage.output_tokens / (response.ms / 1000) : undefined;
@@ -717,7 +725,123 @@ async function checkAnthropic(ctx) {
   });
 }
 
-/** Run all required checks plus optional `--vision` / `--anthropic` checks. */
+/** Leaves room for models that think before they answer. */
+const ANTHROPIC_MAX_TOKENS = 1024;
+
+const ANTHROPIC_TOOL_REQUEST = {
+  max_tokens: ANTHROPIC_MAX_TOKENS,
+  messages: [
+    {
+      role: "user",
+      content: "Call the get_weather tool for Paris. Use the tool; do not answer without calling it.",
+    },
+  ],
+  tools: [
+    {
+      name: WEATHER_TOOL.function.name,
+      description: WEATHER_TOOL.function.description,
+      input_schema: WEATHER_TOOL.function.parameters,
+    },
+  ],
+  tool_choice: { type: "auto" },
+};
+
+/** What is wrong with a get_weather call, or null. */
+function toolUseProblem(content, stopReason) {
+  const block = content.find((item) => isPlainObject(item) && item.type === "tool_use");
+  if (!block) return `response did not return a tool_use block for the offered tool${cutOffNote(stopReason)}`;
+  if (typeof block.id !== "string" || !block.id) return "tool_use block has no id";
+  if (block.name !== "get_weather") return `unexpected tool name ${JSON.stringify(block.name)}`;
+  if (!isPlainObject(block.input)) return "tool_use input is not a JSON object";
+  if (typeof block.input.city !== "string") return 'tool_use input is missing the required "city" string';
+  if (stopReason !== "tool_use") return `stop_reason is ${JSON.stringify(stopReason)}, expected "tool_use"`;
+  return null;
+}
+
+async function checkAnthropicTools(ctx) {
+  const name = "anthropic.tools";
+  return guarded(name, ctx.timeoutMs, async () => {
+    const response = await requestJson({
+      url: `${ctx.rootUrl}/messages`,
+      method: "POST",
+      headers: anthropicHeaders(ctx),
+      timeoutMs: ctx.timeoutMs,
+      body: { model: ctx.model, ...ANTHROPIC_TOOL_REQUEST },
+    });
+    if (!response.ok) {
+      return fail(name, httpFailure(response));
+    }
+    if (response.jsonError || !isPlainObject(response.json)) {
+      return fail(name, "response is not a JSON object");
+    }
+    const { content, stop_reason: stopReason } = response.json;
+    const problem = messageProblem(response.json) ?? toolUseProblem(Array.isArray(content) ? content : [], stopReason);
+    return problem ? fail(name, problem) : pass(name, "get_weather called with a city; stop_reason=tool_use");
+  });
+}
+
+/** POST a streaming request and validate every event. `judge` inspects the assembled message. */
+async function checkAnthropicSse(ctx, name, request, judge) {
+  const { signal, cancel, timedOut } = timeoutSignal(ctx.timeoutMs);
+  const started = performance.now();
+  try {
+    const response = await fetch(`${ctx.rootUrl}/messages`, {
+      method: "POST",
+      headers: anthropicHeaders(ctx, "text/event-stream"),
+      body: JSON.stringify({ model: ctx.model, ...request, stream: true }),
+      signal,
+    });
+    if (!response.ok) {
+      return fail(name, httpFailure({ status: response.status, text: await response.text() }));
+    }
+    const message = await readAnthropicStream(readSse(response.body));
+    const ended = performance.now();
+    const problem = judge(message);
+    if (problem) {
+      return fail(name, problem);
+    }
+    const { usage, deltas, stopReason, firstDeltaAt } = message;
+    const decodeMs = ended - firstDeltaAt;
+    const cacheRead = usage.cache_read_input_tokens;
+    return pass(
+      name,
+      `${deltas} delta(s); stop_reason=${stopReason}; usage ${usage.input_tokens}/${usage.output_tokens} tokens` +
+        (cacheRead === undefined ? "" : `, ${cacheRead} read from cache`),
+      {
+        ttftMs: firstDeltaAt - started,
+        tokPerSec: usage.output_tokens > 0 && decodeMs > 0 ? usage.output_tokens / (decodeMs / 1000) : undefined,
+      },
+    );
+  } catch (error) {
+    return fail(name, `error: ${timedOut() ? `timeout after ${ctx.timeoutMs} ms` : describeError(error)}`);
+  } finally {
+    cancel();
+  }
+}
+
+function checkAnthropicStream(ctx) {
+  const request = {
+    max_tokens: ANTHROPIC_MAX_TOKENS,
+    messages: [{ role: "user", content: "Count from 1 to 5, separated by commas." }],
+  };
+  return checkAnthropicSse(ctx, "anthropic.stream", request, ({ content, stopReason }) => {
+    if (!content.some((block) => block.type === "text" && block.text.trim())) {
+      return `no text received in text_delta events${cutOffNote(stopReason)}`;
+    }
+    if (stopReason !== "end_turn" && stopReason !== "max_tokens") {
+      return `stop_reason is ${JSON.stringify(stopReason)}, expected "end_turn"`;
+    }
+    return null;
+  });
+}
+
+function checkAnthropicToolStream(ctx) {
+  return checkAnthropicSse(ctx, "anthropic.tools.stream", ANTHROPIC_TOOL_REQUEST, ({ content, stopReason }) =>
+    toolUseProblem(content, stopReason),
+  );
+}
+
+/** Run all required checks plus the optional checks that were enabled. */
 export async function runChecks(ctx) {
   const results = [];
   results.push(await checkModels(ctx));
@@ -733,8 +857,13 @@ export async function runChecks(ctx) {
   if (ctx.vision) {
     results.push(await checkVision(ctx));
   }
-  if (ctx.anthropic) {
+  if (ctx.anthropic || ctx.checkAnthropic) {
     results.push(await checkAnthropic(ctx));
+  }
+  if (ctx.checkAnthropic) {
+    results.push(await checkAnthropicStream(ctx));
+    results.push(await checkAnthropicTools(ctx));
+    results.push(await checkAnthropicToolStream(ctx));
   }
   return results;
 }

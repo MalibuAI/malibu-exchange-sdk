@@ -38,7 +38,8 @@ export function formatReport(results, ctx) {
       typeof result.tokPerSec === "number" && Number.isFinite(result.tokPerSec)
         ? result.tokPerSec.toFixed(1)
         : "-";
-    const details = String(result.details ?? "").replace(/\s+/g, " ").trim();
+    // Redact before clipping, or a key cut in half would be printed.
+    const details = redact(String(result.details ?? ""), ctx.apiKey).replace(/[\s\p{Cc}]+/gu, " ").trim();
     const clipped = details.length > 110 ? `${details.slice(0, 107)}...` : details;
     return [
       result.name,
@@ -54,7 +55,7 @@ export function formatReport(results, ctx) {
   const optional = [
     ctx.checkCacheReport ? "cache.report" : null,
     ctx.vision ? "vision" : null,
-    ctx.anthropic ? "anthropic" : null,
+    ctx.anthropic || ctx.checkAnthropic ? "anthropic" : null,
   ].filter(Boolean);
   const headerLines = [
     "malibu-probe",

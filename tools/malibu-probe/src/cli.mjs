@@ -17,6 +17,7 @@ Options:
   --api-key <key>           API key; alternatively set MALIBU_PROBE_API_KEY or OPENAI_API_KEY
   --vision                  Also run the optional vision check (inline base64 PNG)
   --anthropic               Also run the optional Anthropic POST /v1/messages check
+  --check-anthropic         Also run all Anthropic /v1/messages checks: plain, streaming and tool calls
   --anthropic-auth <mode>   Auth for /v1/messages: x-api-key (default), bearer or both
   --check-cache-report      Also run the optional prompt-cache reporting check (A,A,B,B,A cache_salt sequence)
   --timeout <ms>            Per-request timeout in milliseconds (default: 60000)
@@ -34,7 +35,10 @@ Checks (required):
 
 Optional checks:
   vision                 --vision: inline base64 PNG image input is accepted
-  anthropic.messages     --anthropic: Anthropic POST /v1/messages works
+  anthropic.messages     --anthropic or --check-anthropic: Anthropic POST /v1/messages works
+  anthropic.stream       --check-anthropic: streaming events arrive in the documented order, with usage
+  anthropic.tools        --check-anthropic: a tool_use block has an id, a name and the required input
+  anthropic.tools.stream --check-anthropic: the same tool call, streamed as input_json_delta parts
   cache.report           --check-cache-report: every response reports in-bounds cached_tokens; fresh cache_salt values isolate the cache
 
 Exit codes: 0 all executed checks passed, 1 at least one check failed, 2 usage error.
@@ -48,6 +52,7 @@ const CLI_OPTIONS = {
   "api-key": { type: "string" },
   vision: { type: "boolean", default: false },
   anthropic: { type: "boolean", default: false },
+  "check-anthropic": { type: "boolean", default: false },
   "anthropic-auth": { type: "string", default: "x-api-key" },
   "check-cache-report": { type: "boolean", default: false },
   timeout: { type: "string" },
@@ -118,6 +123,15 @@ export const DESCRIBE = {
       required: false,
       default: false,
       description: "Also run the optional Anthropic POST /v1/messages check",
+    },
+    {
+      name: "check-anthropic",
+      flag: "--check-anthropic",
+      type: "boolean",
+      required: false,
+      default: false,
+      description:
+        "Also run all Anthropic /v1/messages checks: plain, streaming and tool calls (includes the --anthropic check)",
     },
     {
       name: "anthropic-auth",
@@ -203,7 +217,23 @@ export const DESCRIBE = {
       {
         name: "anthropic.messages",
         flag: "--anthropic",
-        description: "Anthropic POST /v1/messages returns a message with text and token usage",
+        description: "Anthropic POST /v1/messages returns a message with text and token usage (also run by --check-anthropic)",
+      },
+      {
+        name: "anthropic.stream",
+        flag: "--check-anthropic",
+        description:
+          "Streaming POST /v1/messages sends message_start, content blocks, message_delta and message_stop in order, with text and token usage",
+      },
+      {
+        name: "anthropic.tools",
+        flag: "--check-anthropic",
+        description: "POST /v1/messages returns a tool_use block with an id, a name, the required input and stop_reason tool_use",
+      },
+      {
+        name: "anthropic.tools.stream",
+        flag: "--check-anthropic",
+        description: "The same tool call as a stream whose input_json_delta parts join into valid JSON",
       },
       {
         name: "cache.report",
@@ -296,6 +326,7 @@ export function parseCliArgs(argv, env = process.env) {
       apiKey,
       vision: values.vision === true,
       anthropic: values.anthropic === true,
+      checkAnthropic: values["check-anthropic"] === true,
       anthropicAuth,
       checkCacheReport: values["check-cache-report"] === true,
       timeoutMs,

@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CLI_OPTION_NAMES, USAGE, VERSION } from "../src/cli.mjs";
+import { CLI_OPTION_NAMES, main, USAGE, VERSION } from "../src/cli.mjs";
 import { apiRoot } from "../src/http.mjs";
 import { SseParser } from "../src/sse.mjs";
 import { startMockServer } from "./mock-server.mjs";
@@ -548,6 +548,175 @@ test("--check-cache-report accepts a flattened usage.cached_tokens field", async
     assert.equal(row.result, "PASS", row.details);
   } finally {
     await server.close();
+  }
+});
+
+async function probeAnthropic(server, args = ["--check-anthropic"]) {
+  const argv = ["--base-url", server.url, "--model", MODEL, "--api-key", TEST_KEY, "--timeout", "5000", ...args];
+  const { exitCode, stdout } = await main(argv, {});
+  return { code: exitCode, stdout };
+}
+
+test("a key that a server echoes in a long error is never printed in part", async (t) => {
+  const server = await startMockServer();
+  t.after(() => server.close());
+  server.state.scenario = "unauthorized";
+  for (let length = 20; length <= 60; length += 4) {
+    server.state.errorPrefix = "x".repeat(length);
+    const { stdout } = await probeAnthropic(server);
+    assert.match(stdout, /0 passed, 11 failed/);
+    assert.ok(!stdout.includes(TEST_KEY.slice(0, 8)), stdout);
+  }
+});
+
+test("--check-anthropic passes a server that follows the documented event flow", async (t) => {
+  const server = await startMockServer();
+  t.after(() => server.close());
+  const { code, stdout } = await probeAnthropic(server, ["--check-anthropic", "--anthropic", "--anthropic-auth", "bearer"]);
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /11 passed, 0 failed/);
+  assert.match((await probeAnthropic(server)).stdout, /11 \(7 required \+ anthropic optional\)/);
+  server.state.requests.splice(server.state.requests.length / 2);
+  const stream = parseRow(stdout, "anthropic.stream");
+  assert.match(stream.details, /^3 delta\(s\); stop_reason=end_turn; usage 9\/12 tokens, 0 read from cache/);
+  assert.match(stream.ttft, /^\d/);
+  assert.match(parseRow(stdout, "anthropic.tools").details, /get_weather called with a city/);
+  assert.match(parseRow(stdout, "anthropic.tools.stream").details, /stop_reason=tool_use/);
+
+  const requests = server.state.requests.filter((request) => request.url === "/v1/messages");
+  assert.deepEqual(requests.map(({ body }) => [body.stream === true, body.tools !== undefined]), [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ]);
+  for (const { headers } of requests) {
+    assert.equal(headers["anthropic-version"], "2023-06-01");
+    assert.equal(headers.authorization, `Bearer ${TEST_KEY}`);
+    assert.equal(headers["x-api-key"], undefined);
+  }
+});
+
+test("--check-anthropic accepts what the Anthropic docs allow", async (t) => {
+  const server = await startMockServer();
+  t.after(() => server.close());
+  const extra = (type, fields = {}) => ({ event: type, data: { type, ...fields } });
+  const allowed = {
+    "unknown events": (events) => [extra("future_event"), ...events],
+    "several message_delta events": (events) => events.toSpliced(-2, 0, extra("message_delta", { delta: {}, usage: { output_tokens: 3 } })),
+    "a block without deltas": (events) => events.filter(({ data }) => data.delta?.type !== "thinking_delta"),
+    "parallel tool calls that are closed together": (events, body) => {
+      if (!body.tools) return events;
+      const again = events.slice(5, 8).map(({ data }) => extra(data.type, { ...data, index: 2 }));
+      return events.toSpliced(6, 0, ...again).toSpliced(-2, 0, extra("content_block_stop", { index: 2 }));
+    },
+    "input tokens only at the end": (events) => {
+      events[0].data.message.usage = {};
+      events.at(-2).data.usage = { input_tokens: 9, output_tokens: 12 };
+      return events;
+    },
+    "a ping without data": (events) => events.toSpliced(1, 1, { event: "ping", data: "" }),
+    "the OpenAI end marker": (events) => [...events, { data: "[DONE]" }],
+  };
+  for (const [name, edit] of Object.entries(allowed)) {
+    server.state.editStream = edit;
+    const { code, stdout } = await probeAnthropic(server);
+    assert.equal(code, 0, `${name}:\n${stdout}`);
+  }
+});
+
+test("--check-anthropic reports each way a stream can break", async (t) => {
+  const server = await startMockServer();
+  t.after(() => server.close());
+  const without = (type) => (events) => events.filter(({ event }) => event !== type);
+  const change = (type, edit) => (events) => {
+    edit(events.find(({ event }) => event === type));
+    return events;
+  };
+  const cutOff = change("message_delta", ({ data }) => (data.delta.stop_reason = "max_tokens"));
+  const broken = [
+    [() => [], /no message_start event received/],
+    [without("message_start"), /content_block_start arrived before message_start/],
+    [(events) => [events[0], ...events], /message_start appeared twice/],
+    [change("content_block_delta", ({ data }) => (data.delta = { type: "text_delta", text: "Hi" })), /text_delta arrived in a thinking block/],
+    [(events) => events.filter(({ data }) => data.delta?.type !== "text_delta"), /no text received in text_delta events/],
+    [change("message_start", ({ data }) => (data.message.role = "user")), /message_start has role "user"/],
+    [without("content_block_start"), /content_block_delta for index 0, which is not open/],
+    [without("content_block_stop"), /content block 0, 1 was not stopped before message_delta/],
+    [(events) => events.toSpliced(-3, 1), /content block 1 was not stopped before message_delta/],
+    [change("content_block_start", ({ data }) => (data.index = 1)), /content_block_start has index 1, expected 0/],
+    [without("content_block_delta"), /no content_block_delta events received/],
+    [without("message_delta"), /message_stop arrived without a message_delta/],
+    [without("message_stop"), /stream ended without message_stop/],
+    [(events) => [...events, events[2]], /content_block_start arrived after message_stop/],
+    [(events) => events.toSpliced(-1, 0, events[2]), /content_block_start arrived after message_delta/],
+    [change("message_delta", ({ data }) => (data.delta = {})), /message_delta has no stop_reason/],
+    [change("message_delta", ({ data }) => (data.usage = { output_tokens: "12" })), /message_delta usage\.output_tokens is "12"/],
+    [change("message_start", ({ data }) => (data.message.usage.cache_read_input_tokens = -1)), /usage\.cache_read_input_tokens is -1/],
+    [change("message_start", ({ data }) => delete data.message.usage), /message_start has no usage object/],
+    [change("message_start", ({ data }) => (data.message.usage = {})), /usage is missing input_tokens or output_tokens/],
+    [change("message_start", ({ data }) => delete data.message.content), /message_start has no content array/],
+    [change("message_delta", ({ data }) => delete data.usage), /message_delta has no usage object/],
+    [change("message_delta", ({ data }) => (data.delta.stop_reason = "stop")), /stop_reason is "stop", expected "end_turn"/],
+    [(events) => cutOff(events.filter(({ data }) => data.delta?.type !== "text_delta")), /no text received in text_delta events \(cut off by max_tokens\)/],
+    [(events) => cutOff([events[0], ...events.slice(-2)]), /no content_block_delta events received \(cut off by max_tokens\)/],
+    [() => [{ event: "error", data: { error: { type: "api_error", message: "GPU \u001b[31mlost" } } }], /stream error api_error: GPU \[31mlost/],
+    [() => [{ data: { error: { message: "overloaded" } } }], /stream error unknown: overloaded/],
+    [() => [{ event: "error", data: { message: "boom" } }], /stream error unknown: \{"message":"boom"\}/],
+    [() => [{ event: "error", data: { type: "error" } }], /stream error unknown: \{"type":"error"\}/],
+    [(events) => events.map(({ data }) => ({ data })), /event name undefined does not match data type "message_start"/],
+    [change("message_stop", (item) => (item.data = { type: "done" })), /event name "message_stop" does not match data type "done"/],
+    [change("message_delta", (item) => (item.data = "{")), /message_delta event is not valid JSON/],
+    [(events) => events.toSpliced(2, 9, { event: "error", data: { type: "error", error: { type: "overloaded_error", message: `${"x".repeat(57)} ${TEST_KEY}` } } }), /stream error overloaded_error/],
+  ];
+  for (const [edit, message] of broken) {
+    server.state.editStream = (events, body) => (body.tools ? events : edit(events));
+    const { code, stdout } = await probeAnthropic(server);
+    const row = parseRow(stdout, "anthropic.stream");
+    assert.equal(row.result, "FAIL", `expected ${message}`);
+    assert.match(row.details, message);
+    assert.equal(code, 1);
+    assert.match(stdout, /10 passed, 1 failed/);
+    assert.ok(!stdout.includes(TEST_KEY.slice(0, 8)), "no part of the API key may be printed");
+  }
+});
+
+test("--check-anthropic reports broken tool calls and usage", async (t) => {
+  const server = await startMockServer();
+  t.after(() => server.close());
+  const call = { type: "tool_use", id: "toolu_1", name: "get_weather", input: { city: "Paris" } };
+  const dropJson = (events) => events.filter(({ data }) => data.delta?.type !== "input_json_delta");
+  const cutJson = (events) => events.toSpliced(events.findLastIndex(({ event }) => event === "content_block_delta"), 1);
+  const inputInStart = (events) => {
+    events[5].data.content_block.input = { city: "Paris" };
+    return dropJson(events);
+  };
+  const cutOff = (events) => {
+    events.at(-2).data.delta.stop_reason = "max_tokens";
+    return cutJson(events);
+  };
+  const cases = [
+    [{ toolReply: { usage: undefined } }, "anthropic.tools", /usage is missing input_tokens or output_tokens/],
+    [{ toolReply: { role: "user" } }, "anthropic.tools", /unexpected role "user"/],
+    [{ toolReply: { content: [], stop_reason: "max_tokens" } }, "anthropic.tools", /tool_use block for the offered tool \(cut off by max_tokens\)/],
+    [{ editStream: (events, body) => (body.tools ? inputInStart(events) : events) }, "anthropic.tools.stream", /missing the required "city"/],
+    [{ editStream: (events, body) => (body.tools ? cutOff(events) : events) }, "anthropic.tools.stream", /valid JSON \(cut off by max_tokens\)/],
+    [{ toolReply: { content: [{ type: "text", text: "Sunny." }] } }, "anthropic.tools", /did not return a tool_use block/],
+    [{ toolReply: { content: [{ ...call, id: "" }] } }, "anthropic.tools", /has no id/],
+    [{ toolReply: { content: [{ ...call, name: "other" }] } }, "anthropic.tools", /unexpected tool name "other"/],
+    [{ toolReply: { content: [{ ...call, input: '{"city":"Paris"}' }] } }, "anthropic.tools", /input is not a JSON object/],
+    [{ toolReply: { stop_reason: "end_turn" } }, "anthropic.tools", /stop_reason is "end_turn", expected "tool_use"/],
+    [{ editStream: (events, body) => (body.tools ? dropJson(events) : events) }, "anthropic.tools.stream", /missing the required "city"/],
+    [{ editStream: (events, body) => (body.tools ? cutJson(events) : events) }, "anthropic.tools.stream", /do not join into valid JSON/],
+    [{ messageUsage: { cache_read_input_tokens: 1.5 } }, "anthropic.messages", /usage\.cache_read_input_tokens is 1\.5/],
+  ];
+  for (const [state, check, message] of cases) {
+    Object.assign(server.state, { toolReply: undefined, editStream: undefined, messageUsage: undefined }, state);
+    const { stdout } = await probeAnthropic(server);
+    const row = parseRow(stdout, check);
+    assert.equal(row.result, "FAIL", `expected ${message}`);
+    assert.match(row.details, message);
+    assert.match(stdout, /10 passed, 1 failed/);
   }
 });
 

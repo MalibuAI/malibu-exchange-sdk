@@ -19,7 +19,7 @@ node tools/malibu-probe/bin/malibu-probe.mjs \
   --base-url https://exchange.malibu.tech/v1 \
   --model deepseek-v4.1-flash-1214 \
   --api-key "$MALIBU_API_KEY" \
-  --vision --anthropic --anthropic-auth bearer
+  --vision --check-anthropic --anthropic-auth bearer
 
 # Anthropic-compatible gateway expecting x-api-key (default --anthropic-auth)
 node tools/malibu-probe/bin/malibu-probe.mjs \
@@ -37,7 +37,8 @@ Or via the package bin: `cd tools/malibu-probe && node ./bin/malibu-probe.mjs ..
 | `--model <id>` | Model id to test; it must be listed by `GET /v1/models`. |
 | `--api-key <key>` | API key. Alternatively set `MALIBU_PROBE_API_KEY` or `OPENAI_API_KEY`. The key is never printed (redacted as `***` if a server echoes it). |
 | `--vision` | Run the optional vision check with a tiny inline base64 PNG. |
-| `--anthropic` | Run the optional Anthropic `POST /v1/messages` check. |
+| `--anthropic` | Run the optional Anthropic `POST /v1/messages` check (`anthropic.messages` only). |
+| `--check-anthropic` | Run [all Anthropic checks](#anthropic-dialect---check-anthropic): plain, streaming and tool calls. |
 | `--anthropic-auth <mode>` | Auth header for `/v1/messages`: `x-api-key` (default), `bearer`, or `both`. Always sends `anthropic-version: 2023-06-01`. |
 | `--check-cache-report` | Also run the optional `cache.report` prompt-cache reporting check (five calls with fresh 256-bit `cache_salt` values in order A, A, B, B, A). |
 | `--timeout <ms>` | Per-request timeout (default `60000`). Applies to regular and streaming requests. |
@@ -58,7 +59,10 @@ Prefer environment variables over `--api-key` to keep keys out of shell history.
 | `response_format.json` | yes | `response_format: {"type":"json_object"}` returns message content that parses as a JSON object. |
 | `reasoning_effort.none` | yes | `reasoning_effort: "none"` is accepted and produces no reasoning leakage (`reasoning_content`, `reasoning`, `<think>` tags or `reasoning_tokens > 0` in usage). |
 | `vision` | optional (`--vision`) | A 1x1 inline base64 PNG sent as an `image_url` content part is accepted and answered. |
-| `anthropic.messages` | optional (`--anthropic`) | `POST /v1/messages` returns an Anthropic message with text content and token usage. |
+| `anthropic.messages` | optional (`--anthropic` or `--check-anthropic`) | `POST /v1/messages` returns an Anthropic message with text content and token usage. |
+| `anthropic.stream` | optional (`--check-anthropic`) | Streaming `POST /v1/messages` sends its events in the documented order, with text and token usage. |
+| `anthropic.tools` | optional (`--check-anthropic`) | A tool call returns a `tool_use` block with an `id`, a `name` and the required input, and `stop_reason: "tool_use"`. |
+| `anthropic.tools.stream` | optional (`--check-anthropic`) | The same tool call as a stream, whose `input_json_delta` parts join into valid JSON. |
 | `cache.report` | optional (`--check-cache-report`) | Five identical `POST /v1/chat/completions` calls with fresh 256-bit `cache_salt` values in order A, A, B, B, A. Requires an explicit, in-bounds `cached_tokens` on every response (`usage.prompt_tokens_details.cached_tokens`, or flattened `usage.cached_tokens`). Fails if a response omits the field, reports an out-of-bounds value (`> prompt_tokens`), leaks a cache hit onto a fresh salt, or misses an expected hit on a repeat call while prefix caching is active. Never prints raw salts or completion text. |
 
 ### Cache-report probing (`--check-cache-report`)
@@ -74,6 +78,20 @@ check:
 3. Fails if call 1 or call 3 (first use of a fresh salt) reports a hit (cross-salt cache leak), or if prefix caching is active (any repeat call hits) and calls 2, 4 or 5 misses its expected cache hit.
 4. If every repeat call reports `0`, the check still passes with a "prefix caching not observed" note; the explicit field is required on all five responses.
 5. Raw salts and completion text are never printed: the Details column only shows the numeric `cached_tokens` sequence.
+
+### Anthropic dialect (`--check-anthropic`)
+
+Clients such as Claude Code stream from `/v1/messages`, so a server can pass `--anthropic` and still not work with them. `--check-anthropic` sends four requests. The two streams must follow the [documented event flow](https://platform.claude.com/docs/en/build-with-claude/streaming#event-types):
+
+1. `message_start` comes first and holds an assistant message with a `content` array and a `usage` object.
+2. Each content block has a `content_block_start` with the next `index`, its `content_block_delta` events, and a `content_block_stop`. Blocks may overlap, because some gateways close parallel tool calls together.
+3. `message_delta` gives the `stop_reason` and a `usage` object, and `message_stop` ends the stream.
+4. Each of these events has an `event:` name equal to the `type` in its data. Anthropic SDKs skip events without one.
+5. Across those two `usage` objects, `input_tokens` and `output_tokens` are both present. They and the cache fields (`cache_read_input_tokens`, `cache_creation_input_tokens`), when present, are non-negative integers.
+
+`ping`, unknown events and a final `data: [DONE]` are accepted. An `error` event fails the check. The streams and the tool call allow up to 1024 output tokens, so that models can think first. A failure says `cut off by max_tokens` when that was not enough.
+
+The tool checks use `tool_choice: {"type":"auto"}`, so they also fail when the model answers without calling the tool. The required OpenAI checks still run.
 
 ### Machine-readable CLI metadata (`--describe`)
 
@@ -115,7 +133,7 @@ cd tools/malibu-probe
 node --test test/*.test.mjs   # or: npm test
 ```
 
-The suite starts a local mock provider (`test/mock-server.mjs`) and exercises the CLI end to end (pass path, each individual failure mode, unauthorized responses with key redaction, timeout/usage errors, `--vision`, `--anthropic` auth modes, `--check-cache-report` pass/omitted/out-of-bounds/cross-salt/partial-hit/flat-field cases, and `--describe` JSON/flag parity) without any external credentials.
+The suite starts a local mock provider (`test/mock-server.mjs`) and exercises the CLI end to end (pass path, each individual failure mode, unauthorized responses with key redaction, timeout/usage errors, `--vision`, `--anthropic` auth modes, `--check-anthropic` with valid, unusual and broken streams and tool calls, `--check-cache-report` pass/omitted/out-of-bounds/cross-salt/partial-hit/flat-field cases, and `--describe` JSON/flag parity) without any external credentials.
 
 ## Notes
 

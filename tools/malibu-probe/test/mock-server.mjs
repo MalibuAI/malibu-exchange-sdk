@@ -29,6 +29,29 @@ function chatCompletion(model, message, finishReason = "stop", usage = { prompt_
   };
 }
 
+/** A valid Anthropic event stream: a thinking block, then text or a tool call in two parts. */
+function anthropicEvents(body, toolInput) {
+  const tool = Array.isArray(body.tools);
+  const json = JSON.stringify(toolInput);
+  const block = tool ? { type: "tool_use", id: "toolu_1", name: "get_weather", input: {} } : { type: "text", text: "" };
+  const parts = tool
+    ? [json.slice(0, 4), json.slice(4)].map((partial_json) => ({ type: "input_json_delta", partial_json }))
+    : ["1, 2", ", 3"].map((text) => ({ type: "text_delta", text }));
+  const usage = { input_tokens: 9, output_tokens: 1, cache_creation_input_tokens: null, cache_read_input_tokens: 0 };
+  return [
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], usage } },
+    { type: "ping" },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Hm." } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: block },
+    ...parts.map((delta) => ({ type: "content_block_delta", index: 1, delta })),
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn" }, usage: { output_tokens: 12 } },
+    { type: "message_stop" },
+  ].map((data) => ({ event: data.type, data }));
+}
+
 /**
  * Local mock provider for malibu-probe tests.
  * Exposes `url`, `state.scenario` and `state.requests`.
@@ -55,7 +78,7 @@ export async function startMockServer() {
 
     if (scenario === "unauthorized") {
       const presented = req.headers.authorization || req.headers["x-api-key"] || "(none)";
-      sendJson(res, 401, errorBody("unauthorized", `invalid api key: ${presented}`));
+      sendJson(res, 401, errorBody("unauthorized", `${state.errorPrefix ?? "invalid api key"}: ${presented}`));
       return;
     }
 
@@ -295,6 +318,29 @@ export async function startMockServer() {
         sendJson(res, 500, errorBody("server_error", "anthropic endpoint unavailable"));
         return;
       }
+      const toolInput = state.toolInput ?? { city: "Paris" };
+      if (body?.stream === true) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const events = anthropicEvents(body, toolInput);
+        for (const { event, data } of state.editStream ? state.editStream(events, body) : events) {
+          res.write(`${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`);
+          await sleep(1);
+        }
+        res.end();
+        return;
+      }
+      if (body?.tools) {
+        sendJson(res, 200, {
+          id: "msg_mock",
+          type: "message",
+          role: "assistant",
+          content: [{ type: "tool_use", id: "toolu_1", name: "get_weather", input: toolInput }],
+          stop_reason: "tool_use",
+          usage: { input_tokens: 8, output_tokens: 2 },
+          ...state.toolReply,
+        });
+        return;
+      }
       sendJson(res, 200, {
         id: "msg_mock",
         type: "message",
@@ -302,7 +348,7 @@ export async function startMockServer() {
         model: body?.model ?? "unknown-model",
         content: [{ type: "text", text: "OK" }],
         stop_reason: "end_turn",
-        usage: { input_tokens: 8, output_tokens: 2 },
+        usage: { input_tokens: 8, output_tokens: 2, ...state.messageUsage },
       });
       return;
     }
