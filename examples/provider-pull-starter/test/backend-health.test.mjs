@@ -41,7 +41,7 @@ async function listen(t, handler) {
 }
 
 async function startExchange(t) {
-  const exchange = { down: false, refreshStatus: 200, refreshes: [], onRefresh: () => {} };
+  const exchange = { down: false, sold: 0, refreshStatus: 200, refreshes: [], onRefresh: () => {} };
   exchange.url = await listen(t, (req, res) => {
     if (req.url === "/v1/control/providers/pull/refresh") {
       exchange.refreshes.push({ at: performance.now(), authorization: req.headers.authorization });
@@ -51,6 +51,11 @@ async function startExchange(t) {
       return;
     }
     if (exchange.down) res.statusCode = 500;
+    if (req.url === "/v1/exchange/stats?window=all") {
+      const row = { provider_slug: "myorg", requests: exchange.sold, input_tokens: 0, cached_tokens: 0, output_tokens: 0 };
+      res.end(JSON.stringify({ generated_at_ms: Date.now(), by_provider: [row] }));
+      return;
+    }
     res.end(req.url.includes("standing-demand") ? '{"active":false,"targets":[]}' : "[]");
   });
   return exchange;
@@ -258,6 +263,71 @@ test("an outage is withdrawn while the exchange is failing, and no old bid comes
 
   env.exchange.down = false;
   await until(() => env.published().length === 2, "the offer is restored");
+});
+
+/** A one-minute window half a day away, so that the real clock is always outside it. */
+function closedWindow() {
+  const start = Date.now() + 12 * 3600 * 1000;
+  return [start, start + 60000].map((ms) => new Date(ms).toISOString().slice(11, 16)).join("-");
+}
+
+test("an offer that closed during an exchange outage stays out when a backend fails", async (t) => {
+  const env = await setup(t);
+  await env.start();
+  await until(() => env.published().length === 2, "both offers are published");
+  env.exchange.down = true;
+  env.config.offers[1].active_hours_utc = [closedWindow()];
+  await until(() => env.published().length === 1, "the closed offer is withdrawn");
+  assert.deepEqual(env.published(), ["gated"]);
+  env.backend.health = 503;
+  await until(() => !env.published().includes("gated"), "the offer with the failed backend is withdrawn");
+  assert.deepEqual(env.published(), [], "the gate must not write the closed offer back");
+});
+
+test("a closed offer stays out when a backend fails after the manifest was damaged", async (t) => {
+  const env = await setup(t);
+  await env.start();
+  await until(() => env.published().length === 2, "both offers are published");
+  env.exchange.down = true;
+  await until(() => env.errors.length > 0, "an iteration has failed");
+  env.config.offers[1].active_hours_utc = [closedWindow()];
+  fs.writeFileSync(env.manifestPath, "{");
+  const failed = env.errors.length;
+  await until(() => env.errors.length > failed + 1, "the closed offer has been withdrawn");
+  env.backend.health = 503;
+  await until(() => env.logs.some((line) => /gated paused: GET/.test(line)), "the backend is down");
+  assert.deepEqual(env.published(), []);
+});
+
+test("a closed offer with a failed backend is listed as paused once", async (t) => {
+  const env = await setup(t);
+  env.backend.health = 503;
+  env.config.offers[0].active_hours_utc = [closedWindow()];
+  await env.start();
+  await until(() => env.iterations.length >= 3, "three iterations have run");
+  const { paused } = env.iterations.at(-1);
+  assert.deepEqual(paused.map((offer) => offer.offer_id), ["myorg:gated"]);
+  assert.match(paused[0].reason, /^outside active_hours_utc/);
+});
+
+test("a reached daily cap withdraws all offers, asks for a refresh and survives a backend recovery", async (t) => {
+  const env = await setup(t);
+  env.config.provider.max_daily_requests = 5;
+  let refreshes = 0;
+  await env.start({ refresh: () => (refreshes += 1) });
+  await until(() => env.published().length === 2, "both offers are published");
+  const before = refreshes;
+  env.exchange.sold = 5;
+  await until(() => env.published().length === 0, "all offers are withdrawn");
+  await until(() => refreshes > before, "the exchange is asked to poll");
+  env.backend.health = 503;
+  await until(() => env.logs.some((line) => /gated paused: GET/.test(line)), "the backend is down");
+  env.backend.health = 200;
+  await until(() => env.logs.filter((line) => /backend is healthy/.test(line)).length === 2, "the backend has recovered");
+  const count = env.iterations.length;
+  await until(() => env.iterations.length > count + 1, "two more iterations have run");
+  assert.deepEqual(env.published(), []);
+  assert.deepEqual(env.errors, []);
 });
 
 test("recovery does not wait for the next pricing interval", async (t) => {

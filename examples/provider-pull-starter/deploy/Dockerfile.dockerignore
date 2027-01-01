@@ -1,0 +1,5 @@
+# Send only the program to the builder, never config.json or .secrets/.
+*
+!package.json
+!bin
+!src

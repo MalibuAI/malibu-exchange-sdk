@@ -1,0 +1,81 @@
+# SGLang with the manifest server and pricing loop.
+# Setup and required .env values: deploy/README.md
+
+name: malibu-pull
+
+x-starter: &starter
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  init: true
+  restart: unless-stopped
+
+services:
+  engine:
+    image: lmsysorg/sglang:v1.0.1
+    command:
+      - python3
+      - -m
+      - sglang.launch_server
+      - --model-path=${MODEL:?set MODEL in .env}
+      - --host=0.0.0.0
+      - --port=30000
+      - --enable-cache-report
+      - --tool-call-parser=${TOOL_CALL_PARSER:?set TOOL_CALL_PARSER in .env}
+      - --api-key=${ENGINE_API_KEY:?set ENGINE_API_KEY in .env}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    ipc: host
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:30000:30000"
+    volumes:
+      - huggingface:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:30000/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30m
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  serve:
+    <<: *starter
+    command: ["serve", "--config", "config.json"]
+    # This container is public, so it gets no signing key.
+    volumes:
+      - ../config.json:/app/config.json:ro
+      - ../.secrets/tls-cert.pem:/app/.secrets/tls-cert.pem:ro
+      - ../.secrets/tls-key.pem:/app/.secrets/tls-key.pem:ro
+      - manifest:/app/data:ro
+    ports:
+      - "8443:8443"
+
+  # Compose stops a service before the ones it depends on, so the offers are withdrawn first.
+  price:
+    <<: *starter
+    command: ["price", "--config", "config.json"]
+    volumes:
+      - ../config.json:/app/config.json:ro
+      - ../.secrets/provider-signing-key.pem:/app/.secrets/provider-signing-key.pem:ro
+      - manifest:/app/data
+      # Used by the optional backend checks.
+      - ../../../tools/malibu-probe:/tools/malibu-probe:ro
+    environment:
+      MALIBU_PROVIDER_TOKEN: ${MALIBU_PROVIDER_TOKEN:-}
+      ENGINE_API_KEY: ${ENGINE_API_KEY:-}
+    stop_grace_period: 60s
+    depends_on:
+      serve:
+        condition: service_started
+      engine:
+        condition: service_healthy
+
+volumes:
+  manifest:
+  huggingface:

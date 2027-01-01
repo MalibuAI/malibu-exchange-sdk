@@ -1,0 +1,18 @@
+[Unit]
+Description=Malibu Exchange pull starter: manifest server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=malibu-pull
+WorkingDirectory=/opt/malibu-pull-starter
+ExecStart=/usr/bin/node bin/provider-pull-starter.mjs serve --config config.json
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

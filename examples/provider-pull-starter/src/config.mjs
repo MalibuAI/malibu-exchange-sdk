@@ -1,6 +1,7 @@
 import fs from "node:fs";
 
 import { isPlainObject, isSafeUint } from "./jcs.mjs";
+import { parseWindow } from "./schedule.mjs";
 
 function fail(path, message) {
   throw new Error(`invalid config: ${path} ${message}`);
@@ -97,6 +98,17 @@ function validateBackend(backend, path) {
   }
 }
 
+function validateActiveHours(windows, path) {
+  if (!Array.isArray(windows) || windows.length === 0) {
+    fail(path, 'must be a non-empty array of "HH:MM-HH:MM" windows');
+  }
+  for (const window of windows) {
+    if (typeof window !== "string" || !parseWindow(window)) {
+      fail(path, `has an invalid window ${JSON.stringify(window)}; use "HH:MM-HH:MM" with different start and end`);
+    }
+  }
+}
+
 function validatePricingFloors(floors, path) {
   rejectUnknownKeys(floors, new Set(["min_input", "min_cache_read", "min_output"]), path);
   requireUint(floors, "min_input", path);
@@ -160,6 +172,7 @@ function validateOffer(offer, index) {
       "capacity",
       "promo",
       "backend",
+      "active_hours_utc",
     ]),
     path,
   );
@@ -221,6 +234,9 @@ function validateOffer(offer, index) {
   if (offer.backend !== undefined) {
     validateBackend(requireObject(offer, "backend", path), `${path}.backend`);
   }
+  if (offer.active_hours_utc !== undefined) {
+    validateActiveHours(offer.active_hours_utc, `${path}.active_hours_utc`);
+  }
 }
 
 /** Validate a parsed config object; throws a descriptive Error on failure. */
@@ -233,7 +249,17 @@ export function validateConfig(config) {
   const provider = requireObject(config, "provider", "");
   rejectUnknownKeys(
     provider,
-    new Set(["provider_id", "slug", "kid", "signing_key_path", "manifest_path", "seq_epoch"]),
+    new Set([
+      "provider_id",
+      "slug",
+      "kid",
+      "signing_key_path",
+      "manifest_path",
+      "seq_epoch",
+      "active_hours_utc",
+      "max_daily_requests",
+      "max_daily_tokens",
+    ]),
     "provider",
   );
   requireString(provider, "provider_id", "provider");
@@ -243,6 +269,12 @@ export function validateConfig(config) {
   requireString(provider, "manifest_path", "provider");
   if (provider.seq_epoch !== undefined) {
     requireUint(provider, "seq_epoch", "provider", { min: 1 });
+  }
+  if (provider.active_hours_utc !== undefined) {
+    validateActiveHours(provider.active_hours_utc, "provider.active_hours_utc");
+  }
+  for (const key of ["max_daily_requests", "max_daily_tokens"]) {
+    if (provider[key] !== undefined) requireUint(provider, key, "provider", { min: 1 });
   }
 
   const exchange = requireObject(config, "exchange", "");

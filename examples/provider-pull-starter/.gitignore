@@ -3,5 +3,6 @@ data/
 node_modules/
 *.pem
 *.key
+.env
 manifest.json
 state.json

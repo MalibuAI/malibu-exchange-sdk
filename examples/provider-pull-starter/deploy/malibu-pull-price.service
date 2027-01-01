@@ -1,0 +1,22 @@
+[Unit]
+Description=Malibu Exchange pull starter: pricing loop
+Wants=network-online.target malibu-pull-serve.service
+After=network-online.target malibu-pull-serve.service
+
+[Service]
+User=malibu-pull
+WorkingDirectory=/opt/malibu-pull-starter
+EnvironmentFile=-/etc/malibu-pull-starter.env
+ExecStart=/usr/bin/node bin/provider-pull-starter.mjs price --config config.json
+Restart=on-failure
+RestartSec=10
+# Longer than drain_wait_ms (40 s), so that the exchange sees the withdrawn offers.
+TimeoutStopSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/malibu-pull-starter/data
+
+[Install]
+WantedBy=multi-user.target

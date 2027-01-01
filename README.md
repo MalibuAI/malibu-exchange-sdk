@@ -20,7 +20,7 @@ Malibu Exchange is an open compute orderbook for AI inference. It exposes OpenAI
 - `tools/malibu-probe` — Zero-dependency Node.js 20+ CLI to test any OpenAI- or Anthropic-compatible provider endpoint locally before listing on Malibu Exchange. See [`tools/malibu-probe/README.md`](tools/malibu-probe/README.md).
 - `mcp/malibu-exchange-mcp` — Read-only MCP server (stdio) exposing live markets, offers, standing demand, verification receipts, and offline Ed25519 receipt verification to coding agents. See [`mcp/malibu-exchange-mcp/README.md`](mcp/malibu-exchange-mcp/README.md).
 - `tools/malibu-bench` — Zero-dependency Node.js 20+ CLI to benchmark live offers side by side: TTFT, decode tok/s, latency, usage, cost, `--max-usd` cap and offline receipt verification (table, Markdown, JSON). See [`tools/malibu-bench/README.md`](tools/malibu-bench/README.md).
-- `examples/provider-pull-starter` — Mode B Pull provider starter kit: minimal HTTPS manifest server for signed `ce-bid/v1` offers, auto-pricing loop with cost floors, offline bid verifier and tests. See [`examples/provider-pull-starter/README.md`](examples/provider-pull-starter/README.md).
+- `examples/provider-pull-starter` — Mode B Pull provider starter kit: minimal HTTPS manifest server for signed `ce-bid/v1` offers, auto-pricing loop with cost floors, active hours and daily caps, offline bid verifier, Docker/systemd templates and tests. See [`examples/provider-pull-starter/README.md`](examples/provider-pull-starter/README.md).
 
 ## Quickstart
 

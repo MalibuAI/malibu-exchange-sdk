@@ -1,0 +1,45 @@
+# Manifest server and pricing loop for an OpenAI-compatible server that already runs elsewhere.
+# Setup and required .env values: deploy/README.md
+
+name: malibu-pull
+
+x-starter: &starter
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  init: true
+  restart: unless-stopped
+
+services:
+  serve:
+    <<: *starter
+    command: ["serve", "--config", "config.json"]
+    # This container is public, so it gets no signing key.
+    volumes:
+      - ../config.json:/app/config.json:ro
+      - ../.secrets/tls-cert.pem:/app/.secrets/tls-cert.pem:ro
+      - ../.secrets/tls-key.pem:/app/.secrets/tls-key.pem:ro
+      - manifest:/app/data:ro
+    ports:
+      - "8443:8443"
+
+  # Compose stops a service before the ones it depends on, so the offers are withdrawn first.
+  price:
+    <<: *starter
+    command: ["price", "--config", "config.json"]
+    volumes:
+      - ../config.json:/app/config.json:ro
+      - ../.secrets/provider-signing-key.pem:/app/.secrets/provider-signing-key.pem:ro
+      - manifest:/app/data
+      # Used by the optional backend checks.
+      - ../../../tools/malibu-probe:/tools/malibu-probe:ro
+    environment:
+      MALIBU_PROVIDER_TOKEN: ${MALIBU_PROVIDER_TOKEN:-}
+      ENGINE_API_KEY: ${ENGINE_API_KEY:-}
+    stop_grace_period: 60s
+    depends_on:
+      serve:
+        condition: service_started
+
+volumes:
+  manifest:
